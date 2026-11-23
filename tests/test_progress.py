@@ -45,3 +45,24 @@ def test_proc_streams_lines_and_ticks(tmp_path):
                    on_line=lines.append, on_tick=ticks.append, tick_every=0.5)
     assert res.ok and lines == ["a", "b"] and len(ticks) >= 1
     assert proc.fmt_duration(75) == "1m15s" and proc.fmt_duration(9) == "9s"
+
+
+def test_response_is_the_last_message_not_agys_concatenation(tmp_path):
+    """PR-07: agy's result.response joined an interim 'tests are running' message with the summary."""
+    s = AgentStream("implementer", "PR-07", tmp_path, verbose=False)
+    for line in (
+        '{"event":"step_update","step_update":{"step_index":3,"state":"DONE","step_type":"agent_response",'
+        '"text_delta":"Tests are currently running in the background; waiting for completion."}}',
+        '{"event":"step_update","step_update":{"step_index":9,"state":"DONE","step_type":"agent_response",'
+        '"text_delta":"Addressed the feedback: reset clears ARQ keys."}}',
+        '{"event":"result","result":{"status":"SUCCESS","response":"Tests are currently running in the background;'
+        ' waiting for completion.\\nAddressed the feedback: reset clears ARQ keys."}}',
+    ):
+        s.on_line(line)
+    assert s.response == "Addressed the feedback: reset clears ARQ keys."
+
+
+def test_response_falls_back_to_result_when_no_message_was_streamed(tmp_path):
+    s = AgentStream("implementer", "PR-01", tmp_path, verbose=False)
+    s.on_line('{"event":"result","result":{"status":"SUCCESS","response":"only in the result"}}')
+    assert s.response == "only in the result"

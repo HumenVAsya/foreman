@@ -21,7 +21,8 @@ from tools.foreman import gitops
 from tools.foreman.backlog import Backlog, RoadmapPR
 from tools.foreman.config import Policy
 
-DORMANT = {"shadow": "shadow mode", "flag": "behind a flag, off by default"}
+# Shadow PRs log the new behaviour only, until their enforce follow-up (PR-xxb) is merged.
+# Anything else is "off after merge" only when roadmap.yaml says so (`dormant:`), never guessed from change_type.
 DEFAULT_ISSUE_PATTERN = r"^\|\s*\*\*([A-Z]+\d+)\*\*\s*\|"
 GENERATOR = "`foreman docs`"
 
@@ -58,12 +59,13 @@ def _enforcers(backlog: Backlog) -> dict[str, list[str]]:
 def pr_status(p: RoadmapPR, merged: set[str], enforcers: dict[str, list[str]]) -> str:
     if p.id in merged:
         parts = ["✅ merged"]
-        if p.change_type in DORMANT:
-            pending = [e for e in enforcers.get(p.id, []) if e not in merged]
-            if pending:
-                parts.append(f"{DORMANT[p.change_type]} until {', '.join(pending)}")
-            elif p.change_type == "flag" and not enforcers.get(p.id):
-                parts.append("flag off by default; no roadmap PR switches it on")
+        pending = [e for e in enforcers.get(p.id, []) if e not in merged]
+        if p.change_type == "shadow" and pending:
+            parts.append(f"shadow mode until {', '.join(pending)}")
+        elif p.dormant:
+            switch = f"switched on by {', '.join(pending)}" if pending else (
+                "already switched on" if enforcers.get(p.id) else "no roadmap PR switches it on")
+            parts.append(f"off by default (`{p.dormant}`); {switch}")
         return " · ".join(parts)
     lock = " · 🔒 manual only" if p.manual_only else ""
     missing = [d for d in p.depends_on if d not in merged]
@@ -111,9 +113,10 @@ def issue_status(code: str, backlog: Backlog, merged: set[str], enf: dict[str, l
         if all(p.change_type == "enforce" for p in rest):
             return refs, f"🟡 fixed in shadow mode; enforce in {', '.join(p.id for p in rest)}"
         return refs, f"🟨 partly fixed; remaining {', '.join(p.id for p in rest)}"
-    dormant = [p.id for p in done if p.change_type == "flag" and not enf.get(p.id)]
+    dormant = [p for p in done if p.dormant and not any(e in merged for e in enf.get(p.id, []))]
     if dormant:
-        return refs, f"🟡 fixed behind a flag that is off by default ({', '.join(dormant)})"
+        what = "; ".join(f"`{p.dormant}` ({p.id})" for p in dormant)
+        return refs, f"🟡 fixed, but off by default: {what}"
     return refs, "✅ fixed"
 
 
@@ -174,6 +177,18 @@ def sync(policy: Policy, backlog: Backlog, ref: str | None = None, root: Path | 
 
 
 # ------------------------------------------------------------------ change notes
+_FILE_LINK_RE = re.compile(r"\[([^\]]*)\]\(file://[^)]*?/worktrees/[^/)]+/([^)]+)\)")
+_WORKTREE_PATH_RE = re.compile(r"(?:file://)?/[^\s`'\")]*?/worktrees/[^/\s]+/")
+
+
+def clean_agent_text(text: str) -> str:
+    """An agent's summary as it should be kept in the repo: links into the temporary PR worktree
+    (file:///…/.foreman/worktrees/PR-XX/app/x.py) become repository paths (`app/x.py`)."""
+    text = _FILE_LINK_RE.sub(lambda m: f"`{m.group(2)}`", text)
+    return _WORKTREE_PATH_RE.sub("", text).strip()
+
+
+
 def changes_dir(policy: Policy, root: Path | None = None) -> Path | None:
     rel = (policy.docs or {}).get("changes_dir")
     return (root or policy.repo_root) / rel if rel else None
@@ -199,8 +214,10 @@ def change_note(
     if approved:
         meta.append(f"**Approved:** {approved}")
     lines += ["  \n".join(meta), ""]
-    if pr.change_type in DORMANT:
-        lines += [f"> [!NOTE]\n> Merged in {DORMANT[pr.change_type]}: the default keeps the old behaviour.", ""]
+    if pr.change_type == "shadow":
+        lines += ["> [!NOTE]\n> Merged in shadow mode: the new behaviour is only logged until the enforce follow-up.", ""]
+    elif pr.dormant:
+        lines += [f"> [!NOTE]\n> The new behaviour is off by default (`{pr.dormant}`): switching it on is a separate step.", ""]
     if summary.strip():
         lines += ["## What changed (independent review)", summary.strip(), ""]
     sr = spec_refresh or {}
@@ -208,7 +225,7 @@ def change_note(
         lines += [f"## Spec vs code at implementation time: {sr.get('status')}",
                   *[f"- {c}" for c in sr.get("changes") or []], *[f"- ❓ {q}" for q in sr.get("questions") or []], ""]
     if implementer_summary.strip():
-        lines += ["## Implementation notes (implementer)", implementer_summary.strip()[:4000], ""]
+        lines += ["## Implementation notes (implementer)", clean_agent_text(implementer_summary)[:4000], ""]
     if added:
         lines += ["## New files", *[f"- `{f}`" for f in added], ""]
     if files:

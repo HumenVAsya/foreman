@@ -57,7 +57,9 @@ class AgentStream:
         elif kind == "result":
             res = ev.get("result") or {}
             self.status = res.get("status")
-            self.response = str(res.get("response") or self.response)
+            # agy's result.response concatenates every message of the run ("tests are running…" included);
+            # the last message is the actual summary, so it wins when there is one.
+            self.response = self.response or str(res.get("response") or "")
             if isinstance(res.get("usage"), dict):
                 self.final_usage = res["usage"]
 

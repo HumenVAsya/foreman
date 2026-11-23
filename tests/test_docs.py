@@ -29,6 +29,8 @@ AUDIT_MD = """# Audit
 |---|---|
 | **R8** | health |
 | **R4** | status |
+| **R5** | retries |
+| **R6** | tracker |
 | **M1** | secrets |
 | **A4** | nobody |
 """
@@ -41,7 +43,9 @@ def mini_backlog() -> Backlog:
         RoadmapPR("PR-09", "Honest status", 5, 2, "shadow", closes=("R4",), depends_on=("PR-00",)),
         RoadmapPR("PR-09b", "Strict status", 5, 1, "enforce", closes=("R4",), depends_on=("PR-09",),
                   soak_days=7, manual_only=True, spec="PR-09"),
-        RoadmapPR("PR-10", "Retries", 4, 2, "flag", closes=("R5",), depends_on=("PR-09",)),
+        RoadmapPR("PR-10", "Retries", 4, 2, "flag", closes=("R5",), depends_on=("PR-09",),
+                  dormant="TICKET_RETRY_ENABLED=false"),
+        RoadmapPR("PR-07", "Single tracker", 4, 2, "flag", closes=("R6",), depends_on=("PR-00",)),
         RoadmapPR("PR-12", "Secrets", 5, 2, "breaking_config", closes=("M1",), depends_on=("PR-05", "PR-10"),
                   manual_only=True),
     ])
@@ -54,18 +58,19 @@ def _git(cwd: Path, *args: str) -> str:
 # ------------------------------------------------------------------ rendering
 def test_pr_status_covers_every_state():
     b = mini_backlog()
-    body = docs_status.render_prs(b, {"PR-00", "PR-09", "PR-10"})
+    body = docs_status.render_prs(b, {"PR-00", "PR-09", "PR-10", "PR-07"})
     row = {line.split("|")[1].strip(): line for line in body.splitlines() if line.startswith("| PR-")}
-    assert "3 of 6 roadmap PRs merged" in body
+    assert "4 of 7 roadmap PRs merged" in body
     assert "✅ merged" in row["PR-00"] and "shadow" not in row["PR-00"]
     assert "shadow mode until PR-09b" in row["PR-09"]
-    assert "no roadmap PR switches it on" in row["PR-10"]
+    assert "off by default (`TICKET_RETRY_ENABLED=false`); no roadmap PR switches it on" in row["PR-10"]
+    assert row["PR-07"].rstrip(" |").endswith("✅ merged")  # a flag PR is not "off" unless roadmap.yaml says so
     assert "🟦 ready" in row["PR-05"]
     assert "⏳ after 7 d soak of PR-09" in row["PR-09b"] and "manual only" in row["PR-09b"]
     assert "⬜ waits for PR-05" in row["PR-12"]
     # rows follow roadmap.yaml order, not dependency order
     assert [line.split("|")[1].strip() for line in body.splitlines() if line.startswith("| PR-")] == \
-        ["PR-00", "PR-05", "PR-09", "PR-09b", "PR-10", "PR-12"]
+        ["PR-00", "PR-05", "PR-09", "PR-09b", "PR-10", "PR-07", "PR-12"]
 
 
 def test_status_has_no_volatile_data():
@@ -76,8 +81,10 @@ def test_status_has_no_volatile_data():
 def test_issue_status():
     b = mini_backlog()
     codes = docs_status.issue_codes(AUDIT_MD)
-    assert codes == ["R8", "R4", "M1", "A4"]
-    body = docs_status.render_issues(b, {"PR-00", "PR-05", "PR-09"}, codes)
+    assert codes == ["R8", "R4", "R5", "R6", "M1", "A4"]
+    body = docs_status.render_issues(b, {"PR-00", "PR-05", "PR-09", "PR-10", "PR-07"}, codes)
+    assert "| R5 | PR-10 ✅ | 🟡 fixed, but off by default: `TICKET_RETRY_ENABLED=false` (PR-10) |" in body
+    assert "| R6 | PR-07 ✅ | ✅ fixed |" in body
     assert "| R8 | PR-05 ✅ | ✅ fixed |" in body
     assert "fixed in shadow mode; enforce in PR-09b" in body
     assert "| M1 | PR-12 | ⬜ open |" in body
@@ -102,6 +109,17 @@ def test_change_note():
     assert note.startswith("# PR-09: Honest status")
     assert "shadow mode" in note and "Adds TicketResult." in note and "Wrote result.json" in note
     assert "`app/x.py` +10 −2" in note and "minor: naming" in note
+    flag = docs_status.change_note(mini_backlog().get("PR-10"), risk=None, approved=None)
+    assert "off by default (`TICKET_RETRY_ENABLED=false`)" in flag
+    assert "[!NOTE]" not in docs_status.change_note(mini_backlog().get("PR-07"), risk=None, approved=None)
+
+
+def test_clean_agent_text_turns_worktree_links_into_repo_paths():
+    raw = ("Files changed\n- [ticket_state.py](file:///Users/admin/automation/.foreman/worktrees/PR-07/app/workers/"
+           "ticket_state.py): helpers\n- see /Users/admin/automation/.foreman/worktrees/PR-07/run_ticket.py too")
+    out = docs_status.clean_agent_text(raw)
+    assert "- `app/workers/ticket_state.py`: helpers" in out and "see run_ticket.py too" in out
+    assert "file://" not in out and "worktrees" not in out
 
 
 # ------------------------------------------------------------------ trailers
