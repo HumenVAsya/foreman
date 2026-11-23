@@ -1,0 +1,461 @@
+"""Implementer and reviewer agents (agy CLI)."""
+
+from __future__ import annotations
+
+import ast
+import json
+import logging
+import re
+import shutil
+from dataclasses import replace
+from pathlib import Path
+
+from tools.foreman import proc
+from tools.foreman.backlog import RoadmapPR
+from tools.foreman.config import AgentSettings, Policy
+from tools.foreman.progress import AgentStream
+from tools.foreman.risk import SEVERITIES, Issue, ReviewVerdict
+
+PROMPTS_DIR = Path(__file__).with_name("prompts")
+_log = logging.getLogger("foreman")
+
+CHECKLIST = (
+    "spec_fulfilled",
+    "behaviour_preserved",
+    "tests_prove_change",
+    "no_tests_weakened",
+    "no_bugs",
+    "production_output_safe",
+)
+_CHECK_ITEM = {
+    "type": "object",
+    "properties": {"ok": {"type": "boolean"}, "evidence": {"type": "string"}},
+    "required": ["ok", "evidence"],
+}
+REVIEW_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "approve": {"type": "boolean"},
+        "checklist": {
+            "type": "object",
+            "properties": {k: _CHECK_ITEM for k in CHECKLIST},
+            "required": list(CHECKLIST),
+        },
+        "concerns": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "severity": {"type": "string", "enum": list(SEVERITIES)},
+                    "file": {"type": "string"},
+                    "problem": {"type": "string"},
+                    "evidence": {"type": "string"},
+                },
+                "required": ["severity", "problem"],
+            },
+        },
+        "summary": {"type": "string"},
+    },
+    "required": ["approve", "checklist", "concerns", "summary"],
+}
+
+
+class AgentError(RuntimeError):
+    pass
+
+
+def agy_bin() -> str:
+    path = shutil.which("agy") or str(Path.home() / ".local/bin/agy")
+    if not Path(path).exists():
+        raise AgentError("agy CLI not found (PATH or ~/.local/bin/agy)")
+    return path
+
+
+EFFORT_SUFFIXES = ("-low", "-medium", "-high", "-xhigh", "-max")
+
+
+def _base_cmd(settings: AgentSettings, prompt: str, mode: str, disable_slash: bool) -> list[str]:
+    cmd = [agy_bin(), "-p", prompt, "--mode", mode, "--output-format", "json"]
+    # NOTE: agy ignores `--mode plan` when slash commands are disabled, so the reviewer keeps them.
+    if disable_slash:
+        cmd.append("--disable-slash-commands")
+    if settings.model:
+        cmd += ["--model", settings.model]
+    # models like "gemini-4-neon-high" already encode effort; passing --effort too can be rejected
+    if settings.effort and not (settings.model or "").endswith(EFFORT_SUFFIXES):
+        cmd += ["--effort", settings.effort]
+    return cmd
+
+
+def envelope(output: str) -> dict | None:
+    """The last top-level JSON object printed by `agy --output-format json`."""
+    for line in reversed(output.strip().splitlines()):
+        line = line.strip()
+        if line.startswith("{") and line.endswith("}"):
+            try:
+                data = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(data, dict):
+                return data
+    return None
+
+
+def usage_of(output: str) -> dict[str, int] | None:
+    env = envelope(output)
+    usage = env.get("usage") if env else None
+    return usage if isinstance(usage, dict) else None
+
+
+def _rel(path, root) -> str:
+    try:
+        return str(path.relative_to(root))
+    except ValueError:
+        return str(path)
+
+
+def build_implementer_prompt(
+    pr: RoadmapPR, spec: str, policy: Policy, feedback: str | None = None, revision: bool = False
+) -> str:
+    template = (PROMPTS_DIR / "implementer.md").read_text(encoding="utf-8")
+    prompt = template.format(
+        pr_id=pr.id,
+        title=pr.title,
+        closes=", ".join(pr.closes) or "-",
+        spec=spec,
+        roadmap_md=_rel(policy.roadmap_md, policy.repo_root),
+        forbidden="\n".join(f"- {p}" for p in policy.forbidden_paths),
+        human="\n".join(f"   - {p}" for p in policy.human_paths) or "   - (none)",
+        gates="\n".join(f"- `{g.cmd}`" for g in policy.gates),
+        verify="\n".join(f"- `{c}` (must exit 0)" for c in pr.verify) or "- (none)",
+    )
+    if revision:
+        prompt += (
+            "\n\n## This is a REVISION\n"
+            "The worktree already contains a previous implementation of this PR (committed on this branch). "
+            "Keep what is correct, fix what the feedback below points out, and make sure the whole "
+            "specification is satisfied. Do not start over unless necessary.\n"
+        )
+    if feedback:
+        prompt += (
+            "\n\n## Feedback to address\n"
+            "Do not weaken or delete tests to make checks pass.\n\n"
+            f"{feedback[:12000]}\n"
+        )
+    return prompt
+
+
+def run_implementer(
+    pr: RoadmapPR,
+    spec: str,
+    policy: Policy,
+    worktree: Path,
+    log_path: Path,
+    feedback: str | None = None,
+    revision: bool = False,
+) -> tuple[proc.ProcResult, dict[str, int] | None, AgentStream]:
+    s = policy.implementer
+    prompt = build_implementer_prompt(pr, spec, policy, feedback, revision)
+    cmd = _base_cmd(s, prompt, "accept-edits", disable_slash=True)
+    cmd[cmd.index("json")] = "stream-json"  # live events instead of a single final envelope
+    if s.skip_permissions:
+        cmd.append("--dangerously-skip-permissions")
+    if s.sandbox:
+        cmd.append("--sandbox")
+    cmd += ["--add-dir", str(worktree), "--print-timeout", f"{s.timeout}s"]
+    stream = AgentStream("implementer", pr.id, worktree)
+    res = proc.run(cmd, cwd=worktree, timeout=s.timeout + 60, log_path=log_path,
+                   on_line=stream.on_line, on_tick=stream.on_tick, tick_every=60)
+    return res, stream.tokens() or usage_of(res.output), stream
+
+
+def _issues(raw_concerns, reviewer: str) -> list[Issue]:
+    out = []
+    for c in raw_concerns or []:
+        if isinstance(c, dict):
+            sev = str(c.get("severity", "major")).lower()
+            out.append(Issue(
+                severity=sev if sev in SEVERITIES else "major",
+                problem=str(c.get("problem") or c.get("text") or c),
+                file=str(c.get("file", "") or ""),
+                evidence=str(c.get("evidence", "") or ""),
+                reviewer=reviewer,
+            ))
+        elif str(c).strip():
+            out.append(Issue("major", str(c), reviewer=reviewer))  # legacy string concern
+    return out
+
+
+def parse_review(output: str, reviewer: str = "") -> ReviewVerdict:
+    env = envelope(output)
+    if env is None:
+        return ReviewVerdict(False, ["reviewer produced no JSON envelope"], available=False, reviewers=[reviewer])
+    data = env.get("structured_output")
+    if data is None and isinstance(env.get("response"), str) and env["response"].strip():
+        text = env["response"].strip()
+        start, end = text.find("{"), text.rfind("}")
+        if start != -1 and end > start:
+            try:
+                data = json.loads(text[start : end + 1])
+            except json.JSONDecodeError:
+                data = None
+    if data is None and "approve" in env:
+        data = env
+    if not isinstance(data, dict) or "approve" not in data:
+        denied = env.get("denied_actions")
+        why = f"tried tools {denied}" if denied else "empty response"
+        return ReviewVerdict(False, [f"reviewer unavailable: {why}"], available=False, reviewers=[reviewer])
+
+    issues = _issues(data.get("concerns"), reviewer)
+    checklist = data.get("checklist") if isinstance(data.get("checklist"), dict) else {}
+    claimed = bool(data.get("approve"))
+
+    # A failed checklist item must count even if the model forgot to list it as a concern.
+    has_serious = any(i.severity in ("blocker", "major") for i in issues)
+    for key in CHECKLIST:
+        item = checklist.get(key)
+        if isinstance(item, dict) and item.get("ok") is False and not has_serious:
+            issues.append(Issue("major", f"checklist '{key}' failed", evidence=str(item.get("evidence", "")),
+                                reviewer=reviewer))
+    # An approval with no checklist or no evidence at all is a rubber stamp, not a review.
+    if checklist:
+        missing = [k for k in CHECKLIST if not str((checklist.get(k) or {}).get("evidence", "")).strip()]
+        if missing:
+            issues.append(Issue("minor", f"no evidence given for: {', '.join(missing)}", reviewer=reviewer))
+    elif claimed:
+        issues.append(Issue("minor", "reviewer returned no checklist", reviewer=reviewer))
+
+    serious = any(i.severity in ("blocker", "major") for i in issues)
+    approve = claimed and not serious
+    inconsistent = claimed != approve or (not claimed and not issues)
+    if not claimed and not issues:
+        issues.append(Issue("major", "rejected without stating a concern", reviewer=reviewer))
+    return ReviewVerdict(
+        approve=approve,
+        summary=str(data.get("summary", "")),
+        issues=issues,
+        checklist={k: v for k, v in checklist.items() if isinstance(v, dict)},
+        reviewers=[reviewer],
+        inconsistent=inconsistent,
+    )
+
+
+def merge_verdicts(verdicts: list[ReviewVerdict]) -> ReviewVerdict:
+    """Combine several reviewers: any "no" wins, issues are united, unavailable reviewers make it incomplete."""
+    avail = [v for v in verdicts if v.available]
+    if not avail:
+        return replace(verdicts[0], reviewers=[r for v in verdicts for r in v.reviewers])
+    issues = [i for v in avail for i in v.issues]
+    reasons = [r for v in avail for r in v.incomplete_reasons]
+    reasons += [f"reviewer {', '.join(v.reviewers)} unavailable" for v in verdicts if not v.available]
+    summary = "\n".join(f"[{', '.join(v.reviewers) or 'reviewer'}] {v.summary}" for v in avail) if len(avail) > 1 \
+        else avail[0].summary
+    return ReviewVerdict(
+        approve=all(v.approve for v in avail),
+        summary=summary,
+        issues=issues,
+        checklist=avail[-1].checklist,
+        complete=not reasons,
+        incomplete_reasons=reasons,
+        reviewers=[r for v in verdicts for r in v.reviewers],
+        inconsistent=any(v.inconsistent for v in avail),
+    )
+
+
+# ------------------------------------------------------------ review context
+_HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", re.M)
+
+
+def changed_lines_by_file(diff_u0: str) -> dict[str, set[int]]:
+    """New-file line numbers touched per file, from `git diff -U0` output."""
+    out: dict[str, set[int]] = {}
+    current = None
+    for line in diff_u0.splitlines():
+        if line.startswith("+++ "):
+            path = line[4:].strip()
+            current = path[2:] if path.startswith("b/") else (None if path == "/dev/null" else path)
+            if current:
+                out.setdefault(current, set())
+            continue
+        m = _HUNK_RE.match(line)
+        if m and current:
+            start, count = int(m.group(1)), int(m.group(2) or 1)
+            # a pure deletion (count 0) still points at the surrounding function
+            out[current].update(range(start, start + max(count, 1)))
+    return out
+
+
+def changed_functions(source: str, lines: set[int]) -> list[tuple[str, int, int]]:
+    """(qualified name, start, end) of the innermost functions/classes that contain a changed line."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return []
+    found: dict[str, tuple[int, int]] = {}
+
+    def visit(node, prefix=""):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                name = f"{prefix}{child.name}"
+                start = min([d.lineno for d in child.decorator_list] + [child.lineno])
+                end = child.end_lineno or child.lineno
+                if lines & set(range(start, end + 1)):
+                    inner_before = len(found)
+                    visit(child, name + ".")
+                    # keep a class only if no method inside it was matched; keep functions always
+                    if isinstance(child, ast.ClassDef) and len(found) > inner_before:
+                        continue
+                    found[name] = (start, end)
+
+    visit(tree)
+    return [(n, a, b) for n, (a, b) in sorted(found.items(), key=lambda kv: kv[1][0])]
+
+
+def build_review_context(worktree: Path, base_sha: str, max_chars: int, skip=lambda p: False) -> str:
+    """Full post-change source of changed functions plus a few call sites of each, within a char budget."""
+    from tools.foreman import gitops
+
+    try:
+        diff_u0 = gitops.git("diff", "-U0", f"{base_sha}..HEAD", "--", "*.py", cwd=worktree)
+    except gitops.GitError:
+        return "(context unavailable)"
+    blocks: list[str] = []
+    names: list[tuple[str, str]] = []  # (short name, defining file)
+    for path, lines in changed_lines_by_file(diff_u0).items():
+        if skip(path):
+            continue
+        f = worktree / path
+        if not f.exists():
+            continue
+        src = f.read_text(encoding="utf-8", errors="replace")
+        src_lines = src.splitlines()
+        for qual, a, b in changed_functions(src, lines):
+            body = "\n".join(f"{n:>5} {src_lines[n - 1]}" for n in range(a, min(b, len(src_lines)) + 1))
+            blocks.append(f"### {path} :: {qual} (lines {a}-{b})\n{body}")
+            short = qual.rsplit(".", 1)[-1]
+            if not short.startswith("__"):
+                names.append((short, path))
+
+    callers: list[str] = []
+    for short, defined_in in names:
+        # names defined in several files (main, build_parser, …) give misleading call sites: skip them
+        defs = gitops.git("grep", "-l", "-E", "-e", rf"^\s*(async\s+)?def {re.escape(short)}\(", "--", "*.py",
+                          cwd=worktree, check=False)
+        if len([d for d in defs.splitlines() if d.strip()]) > 1:
+            continue
+        try:
+            hits = gitops.git("grep", "-n", "-E", "-e", rf"(^|[^A-Za-z0-9_]){re.escape(short)}\(", "--", "*.py",
+                              cwd=worktree, check=False)
+        except gitops.GitError:
+            continue
+        shown = 0
+        for hit in hits.splitlines():
+            path, _, rest = hit.partition(":")
+            lineno, _, code = rest.partition(":")
+            if path == defined_in or skip(path) or re.match(r"\s*(async\s+)?def\s", code):
+                continue
+            callers.append(f"- {path}:{lineno}: {code.strip()[:200]}")
+            shown += 1
+            if shown >= 5:
+                break
+    if callers:
+        blocks.append("### Call sites of changed functions (outside their own file, max 5 each)\n" + "\n".join(callers))
+    if not blocks:
+        return "(no Python functions changed)"
+
+    out, used = [], 0
+    for b in blocks:
+        if used + len(b) > max_chars:
+            out.append(f"[context truncated: {len(blocks) - len(out)} more block(s) omitted]")
+            break
+        out.append(b)
+        used += len(b)
+    return "\n\n".join(out)
+
+
+def shape_review_diff(diff: str, policy: Policy) -> str:
+    """Spend the reviewer's diff budget on code: fixtures/data are listed, not inlined; huge files are capped."""
+    from tools.foreman.diffstat import _match
+
+    s = policy.reviewer
+    kept, omitted = [], []
+    for block in re.split(r"(?m)^(?=diff --git )", diff):
+        if not block.strip():
+            continue
+        m = re.match(r"diff --git a/(.*?) b/(.*)", block)
+        path = m.group(2) if m else "?"
+        body = block.splitlines()
+        added = sum(1 for l in body if l.startswith("+") and not l.startswith("+++"))
+        removed = sum(1 for l in body if l.startswith("-") and not l.startswith("---"))
+        if s.summarize_paths and _match(path, s.summarize_paths):
+            omitted.append(f"- {path} (+{added} -{removed})")
+            continue
+        if s.max_file_diff_chars and len(block) > s.max_file_diff_chars:
+            block = (block[: s.max_file_diff_chars]
+                     + f"\n[this file's diff capped: {len(block) - s.max_file_diff_chars} more chars not shown]\n")
+        kept.append(block)
+    out = "".join(kept)
+    if omitted:
+        out += ("\n# Content omitted on purpose (fixtures/data files, reviewed by a human; secrets are scanned "
+                "mechanically). Files:\n" + "\n".join(omitted) + "\n")
+    return out
+
+
+def build_reviewer_prompt(
+    pr: RoadmapPR, spec: str, diff: str, max_diff_chars: int, context: str = "", checks: str = ""
+) -> tuple[str, bool]:
+    template = (PROMPTS_DIR / "reviewer.md").read_text(encoding="utf-8")
+    truncated = len(diff) > max_diff_chars
+    shown = diff[:max_diff_chars]
+    note = ""
+    if truncated:
+        shown += f"\n\n[diff truncated: {len(diff) - max_diff_chars} more chars not shown]"
+        note = " — TRUNCATED, you are not seeing the whole change"
+    prompt = template.format(
+        pr_id=pr.id, title=pr.title, spec=spec, diff=shown, diff_note=note,
+        context=context or "(none)", checks=checks or "(not provided)",
+    )
+    return prompt, truncated
+
+
+def run_reviewer(
+    pr: RoadmapPR,
+    spec: str,
+    diff: str,
+    policy: Policy,
+    worktree: Path,
+    log_path: Path,
+    context: str = "",
+    checks: str = "",
+    model: str | None = None,
+) -> tuple[ReviewVerdict, dict[str, int] | None]:
+    s = policy.reviewer
+    if model:
+        s = replace(s, model=model, effort=None)
+    prompt, truncated = build_reviewer_prompt(pr, spec, diff, s.max_diff_chars, context, checks)
+    cmd = _base_cmd(s, prompt, "plan", disable_slash=False)
+    cmd += ["--json-schema", json.dumps(REVIEW_SCHEMA), "--print-timeout", f"{s.timeout}s"]
+    if s.sandbox:
+        cmd.append("--sandbox")
+    name = s.model or "agy default"
+
+    total: dict[str, int] = {}
+    verdict = ReviewVerdict(False, ["reviewer not run"], available=False, reviewers=[name])
+    for attempt in (1, 2):  # one retry if the model tried to use tools / returned nothing
+        res = proc.run(cmd, cwd=worktree, timeout=s.timeout + 60,
+                       log_path=log_path.with_name(f"{log_path.stem}-{attempt}{log_path.suffix}"),
+                       on_tick=lambda t: _log.info("[%s] ⏳ reviewer %s %s", pr.id, name, proc.fmt_duration(t)),
+                       tick_every=30)
+        for k, v in (usage_of(res.output) or {}).items():
+            if isinstance(v, int):
+                total[k] = total.get(k, 0) + v
+        if res.timed_out:
+            verdict = ReviewVerdict(False, ["reviewer unavailable: timed out"], available=False, reviewers=[name])
+            continue
+        verdict = parse_review(res.output, reviewer=name)
+        if verdict.available:
+            break
+    if truncated and verdict.available:
+        verdict.complete = False
+        verdict.incomplete_reasons.append(f"diff truncated at {s.max_diff_chars} chars for {name}")
+    return verdict, (total or None)

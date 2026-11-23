@@ -1,0 +1,558 @@
+"""The per-PR delivery pipeline: worktree -> baseline -> implement -> gates -> review -> score -> merge/hand-off."""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+
+from tools.foreman import agents, docs_status, gates, github, gitops, integrity
+from tools.foreman.backlog import Backlog, RoadmapPR, extract_spec
+from tools.foreman.config import Gate, Policy
+from tools.foreman.diffstat import DiffReport, analyze, parse_numstat
+from tools.foreman.risk import BLOCKED, GREEN, RED, YELLOW, ReviewVerdict, RiskResult, score
+from tools.foreman.proc import fmt_duration
+from tools.foreman.state import State
+
+log = logging.getLogger("foreman")
+
+
+@dataclass
+class Outcome:
+    pr_id: str
+    status: str  # merged | awaiting_approval | pr_open | failed | blocked | planned | rejected
+    risk: RiskResult | None = None
+    message: str = ""
+
+
+@dataclass
+class Tokens:
+    by_role: dict[str, dict[str, int]] = field(default_factory=dict)
+
+    def add(self, role: str, usage: dict[str, int] | None) -> None:
+        if not usage:
+            return
+        slot = self.by_role.setdefault(role, {})
+        for k, v in usage.items():
+            if isinstance(v, int):
+                slot[k] = slot.get(k, 0) + v
+
+    def lines(self) -> list[str]:
+        out = []
+        for role, u in self.by_role.items():
+            out.append(
+                f"- {role}: total {u.get('total_tokens', 0):,} "
+                f"(in {u.get('input_tokens', 0):,}, out {u.get('output_tokens', 0):,}, "
+                f"thinking {u.get('thinking_tokens', 0):,}, cache read {u.get('cache_read_tokens', 0):,})"
+            )
+        return out or ["- not reported by agy"]
+
+
+class Pipeline:
+    def __init__(self, policy: Policy, backlog: Backlog, state: State):
+        self.policy = policy
+        self.backlog = backlog
+        self.state = state
+        self.repo = policy.repo_root
+        self.actual_model: str | None = None
+        self.last_results: dict[str, gates.GateResult] = {}  # gate results of the last check() run
+
+    # ------------------------------------------------------------- helpers
+    def merged(self) -> dict[str, datetime]:
+        return gitops.merged_prs(self.repo, self.policy.base_branch)
+
+    def released(self) -> dict[str, datetime] | None:
+        """Release dates for soak timing, or None when soak counts from merge (policy soak_from)."""
+        if self.policy.soak_from != "release":
+            return None
+        return gitops.released_prs(self.repo, self.policy.base_branch, self.policy.release_tag_pattern)
+
+    def worktree_path(self, pr: RoadmapPR) -> Path:
+        return self.policy.worktrees_dir / pr.id
+
+    def spec(self, pr: RoadmapPR) -> str:
+        md = self.policy.roadmap_md.read_text(encoding="utf-8")
+        text = extract_spec(md, pr.spec_id)
+        if pr.spec_id != pr.id:
+            text = (
+                f"NOTE: this is follow-up {pr.id} ('{pr.title}'). Implement ONLY the second step "
+                f"described below for {pr.spec_id} (switching the default to the new behaviour).\n\n" + text
+            )
+        return text
+
+    @staticmethod
+    def verify_gates(pr: RoadmapPR) -> list[Gate]:
+        return [Gate(name=f"verify-{i}", cmd=cmd, timeout=900) for i, cmd in enumerate(pr.verify, 1)]
+
+    def commit_message(self, pr: RoadmapPR, risk: RiskResult, summary: str = "") -> str:
+        body = f"{pr.id}: {pr.title} ({', '.join(pr.closes)})"
+        if summary:
+            body += f"\n\n{summary.strip()[:2000]}"
+        return f"{body}\n\n{gitops.trailer('PR')}: {pr.id}\n{gitops.trailer('Risk')}: {risk.tier} ({risk.score})\n"
+
+    # ------------------------------------------------------------- docs
+    DOCS_TRAILER = "Docs"
+
+    def _is_docs_commit(self, cwd: Path, ref: str = "HEAD") -> bool:
+        msg = gitops.git("log", "-1", "--format=%B", ref, cwd=cwd, check=False)
+        return f"{gitops.trailer(self.DOCS_TRAILER)}:" in msg
+
+    def drop_docs_commit(self, wt: Path) -> bool:
+        """Remove foreman's own docs commit from the branch tip (before a revision re-checks the diff)."""
+        if self._is_docs_commit(wt):
+            gitops.reset_hard(wt, "HEAD~1")
+            return True
+        return False
+
+    def work_message(self, pr: RoadmapPR) -> str:
+        """Commit message of the PR's work commit (skipping foreman's docs commit at the tip)."""
+        ref = f"{pr.branch}~1" if self._is_docs_commit(self.repo, pr.branch) else pr.branch
+        return gitops.git("log", "-1", "--format=%B", ref, cwd=self.repo)
+
+    def write_docs(self, pr: RoadmapPR, wt: Path, approved: str | None) -> bool:
+        """Status blocks + docs/changes/<PR>.md as one commit on the PR branch, written as if merged.
+
+        Status depends only on which PRs are merged, and the branch already carries this PR's trailer, so the
+        result is exact after the squash/GitHub merge. Never blocks a merge: on error it logs and rolls back.
+        """
+        if not (self.policy.docs or {}):
+            return False
+        self.drop_docs_commit(wt)
+        st = self.state.get(pr.id)
+        base = st.get("base") or gitops.git("merge-base", self.policy.base_branch, "HEAD", cwd=wt)
+        try:
+            notes = docs_status.changes_dir(self.policy, wt)
+            if notes is not None:
+                files = [(f.path, f.added, f.deleted)
+                         for f in parse_numstat(gitops.numstat(wt, base, include_worktree=False))]
+                added = gitops.git("diff", "--diff-filter=A", "--name-only", f"{base}..HEAD", cwd=wt).split()
+                risk = f"{st['risk']} ({st['score']})" if st.get("risk") else None
+                notes.mkdir(parents=True, exist_ok=True)
+                (notes / f"{pr.id}.md").write_text(docs_status.change_note(
+                    pr, risk=risk, approved=approved, summary=st.get("review_summary", ""),
+                    implementer_summary=st.get("implementer_summary", ""),
+                    concerns=st.get("review_concerns") or [], files=files, added=added,
+                ), encoding="utf-8")
+            docs_status.sync(self.policy, self.backlog, ref="HEAD", root=wt)
+            committed = gitops.commit_all(
+                wt, f"docs: status and change note for {pr.id}\n\n{gitops.trailer(self.DOCS_TRAILER)}: {pr.id}\n")
+        except Exception as e:  # docs must never block delivery; CI `foreman docs --check` will flag drift
+            log.warning("[%s] docs not updated: %s", pr.id, e)
+            gitops.reset_hard(wt, "HEAD")
+            return False
+        if committed:
+            log.info("[%s] 📝 docs: status blocks + change note committed on the branch", pr.id)
+        return committed
+
+    def baseline(self, base_sha: str) -> dict[str, gates.GateResult]:
+        """Gate results on the untouched base commit, in a throwaway detached worktree (cached)."""
+        cached = gates.load_baseline(self.policy, base_sha)
+        if cached is not None:
+            return cached
+        path = self.policy.worktrees_dir / f"_baseline-{base_sha[:8]}"
+        log.info("baseline gates on %s …", base_sha[:8])
+        gitops.add_detached_worktree(self.repo, path, base_sha)
+        try:
+            results = gates.run_all(self.policy.gates, path, self.policy.reports_dir / f"baseline-{base_sha[:8]}",
+                                    label=f"baseline {base_sha[:8]}")
+        finally:
+            gitops.remove_worktree(self.repo, path)
+        gates.save_baseline(self.policy, base_sha, results)
+        return results
+
+    def check(self, pr: RoadmapPR, wt: Path, baseline: dict, log_dir: Path) -> list[gates.Regression]:
+        current = gates.run_all(self.policy.gates, wt, log_dir, label=pr.id)
+        self.last_results = current
+        regs = gates.regressions(current, baseline)
+        if pr.verify:
+            log.info("[%s]  PR-specific verification (%d):", pr.id, len(pr.verify))
+        verify = gates.run_all(self.verify_gates(pr), wt, log_dir, label=pr.id)
+        regs += gates.must_pass(verify)
+        hidden = integrity.ignored_new_files(gitops.ignored_untracked(wt))
+        if hidden:
+            regs.append(gates.Regression(
+                "git-ignored-files",
+                f"{len(hidden)} path(s) exist in the worktree but are git-ignored, so they will NOT be committed; "
+                "checks may pass here and fail on a clean checkout",
+                "\n".join(hidden[:30]) + "\nRename or move them so .gitignore no longer matches "
+                "(do not edit .gitignore), or delete them if they are not needed."))
+        if regs:
+            log.warning("[%s] ✘ %d check(s) failing vs baseline:", pr.id, len(regs))
+            for r in regs:
+                first = " | ".join(l.strip() for l in r.details.splitlines()[-3:] if l.strip())[:300]
+                log.warning("[%s]    - %s: %s%s", pr.id, r.gate, r.reason, f" — {first}" if first else "")
+        else:
+            log.info("[%s] ✔ all checks pass (no new failures vs baseline)", pr.id)
+        return regs
+
+    def suite_findings(self, wt: Path, base_sha: str, baseline: dict) -> list[str]:
+        """Signs that the test suite was weakened: removed tests/asserts, new skips, fewer collected tests."""
+        found = integrity.scan_test_diff(gitops.diff_text(wt, base_sha), self.policy.test_paths)
+        return found + gates.count_findings(self.last_results, baseline)
+
+    def review_checks(self, pr: RoadmapPR, findings: list[str] | None = None) -> str:
+        lines = [f"- gate `{g.name}`: no new failures vs base (`{g.cmd}`)" for g in self.policy.gates]
+        lines += [f"- PR verification `{c}`: exit 0" for c in pr.verify]
+        if findings:
+            lines.append("- INTEGRITY WARNINGS (tests weakened / possible secrets; check whether each is justified):")
+            lines += [f"  - {f}" for f in findings]
+        lines.append("Passing checks only prove what they test; judge the tests themselves too.")
+        return "\n".join(lines)
+
+    def second_opinion_reasons(self, diff: DiffReport, static: RiskResult, first: ReviewVerdict) -> list[str]:
+        s = self.policy.reviewer
+        if not s.second_model or s.second_model == s.model:
+            return []
+        when, why = set(s.second_when), []
+        if "sensitive" in when and diff.sensitive:
+            why.append("sensitive paths")
+        if "static_red" in when and static.tier == RED:
+            why.append("static risk is red")
+        if "truncated" in when and first.available and not first.complete:
+            why.append("first review incomplete")
+        if "disagreement" in when and first.available and first.inconsistent:
+            why.append("first reviewer contradicted itself")
+        if not first.available:
+            why.append("first reviewer unavailable")
+        return why
+
+    def review(
+        self, pr: RoadmapPR, spec: str, wt: Path, base_sha: str, diff: DiffReport, static: RiskResult,
+        logs: Path, tokens: "Tokens", findings: list[str] | None = None,
+    ) -> ReviewVerdict:
+        from tools.foreman.diffstat import _match
+
+        s = self.policy.reviewer
+        diff_text = agents.shape_review_diff(gitops.diff_text(wt, base_sha), self.policy)
+        # tests are already in the diff in full; spend the context budget on production code
+        skip = lambda p: _match(p, self.policy.forbidden_paths + self.policy.test_paths)  # noqa: E731
+        context = agents.build_review_context(wt, base_sha, s.max_context_chars, skip=skip)
+        checks = self.review_checks(pr, findings)
+
+        log.info("[%s] reviewer (model: %s, diff %d chars, context %d chars) …",
+                 pr.id, s.model or "agy default", len(diff_text), len(context))
+        first, usage = agents.run_reviewer(pr, spec, diff_text, self.policy, wt, logs / "reviewer.log",
+                                           context=context, checks=checks)
+        tokens.add("reviewer", usage)
+        self._log_review(pr, first)
+        verdicts = [first]
+
+        why = self.second_opinion_reasons(diff, static, first)
+        if why:
+            log.info("[%s] second reviewer (model: %s) because: %s", pr.id, s.second_model, ", ".join(why))
+            second, usage = agents.run_reviewer(pr, spec, diff_text, self.policy, wt, logs / "reviewer-second.log",
+                                                context=context, checks=checks, model=s.second_model)
+            tokens.add("reviewer-second", usage)
+            self._log_review(pr, second)
+            verdicts.append(second)
+        return agents.merge_verdicts(verdicts)
+
+    @staticmethod
+    def _log_review(pr: RoadmapPR, v: ReviewVerdict) -> None:
+        who = ", ".join(v.reviewers)
+        if not v.available:
+            log.warning("[%s] 🔎 %s unavailable: %s", pr.id, who, "; ".join(v.concerns)[:200])
+            return
+        log.info("[%s] 🔎 %s: %s — %s", pr.id, who, "approve" if v.approve else "changes requested", v.summary[:200])
+        for i in v.issues:
+            log.info("[%s]    - %s", pr.id, i.text()[:240])
+        if not v.complete:
+            log.warning("[%s]    review incomplete: %s", pr.id, "; ".join(v.incomplete_reasons))
+
+    def write_report(
+        self,
+        pr: RoadmapPR,
+        risk: RiskResult,
+        diff: DiffReport | None,
+        review: ReviewVerdict | None,
+        attempts: int,
+        regressions: list[gates.Regression],
+        tokens: Tokens,
+    ) -> Path:
+        lines = [
+            f"# {pr.id}: {pr.title}",
+            "",
+            f"**Risk:** {risk.label()}  ",
+            f"**Closes:** {', '.join(pr.closes)}  ",
+            f"**Attempts:** {attempts}  ",
+            f"**Implementer model:** {self.actual_model or self.policy.implementer.model or 'agy default'}  ",
+            f"**Reviewer model(s):** {', '.join(review.reviewers) if review and review.reviewers else (self.policy.reviewer.model or 'agy default')}  ",
+            f"**Generated:** {datetime.now(timezone.utc):%Y-%m-%d %H:%M UTC}",
+            "",
+            "## Risk breakdown",
+            *[f"- {r}" for r in risk.reasons],
+            "",
+            "## Tokens",
+            *tokens.lines(),
+        ]
+        if diff is not None:
+            lines += ["", f"## Diff ({diff.changed_lines} lines, weighted {diff.weighted_lines:.0f}, "
+                          f"{len(diff.files)} files)"]
+            lines += [f"- `{f.path}` +{f.added} −{f.deleted}" for f in diff.files]
+        if review is not None:
+            status = "unavailable" if not review.available else ("approve" if review.approve else "changes requested")
+            if review.available and not review.complete:
+                status += " (incomplete)"
+            lines += ["", f"## Reviewer: {status}", review.summary]
+            if review.available:
+                lines += [f"- {i.text()}" for i in review.issues] or ["- no concerns"]
+                if review.incomplete_reasons:
+                    lines += [f"- ⚠ incomplete: {r}" for r in review.incomplete_reasons]
+                if review.checklist:
+                    lines += ["", "### Review checklist"]
+                    lines += [f"- {'✔' if (v or {}).get('ok') else '✘'} **{k}**: {(v or {}).get('evidence', '')}"
+                              for k, v in review.checklist.items()]
+            else:
+                lines += [f"- {c}" for c in review.concerns]
+        if pr.verify:
+            lines += ["", "## PR-specific verification", *[f"- `{c}`" for c in pr.verify]]
+        if regressions:
+            lines += ["", "## Failing checks"]
+            lines += [f"- **{r.gate}**: {r.reason}" for r in regressions]
+        lines += ["", "---", "_Generated by foreman (tools/foreman). See docs/AUTOMATION.md._"]
+        self.policy.reports_dir.mkdir(parents=True, exist_ok=True)
+        path = self.policy.reports_dir / f"{pr.id}.md"
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return path
+
+    @staticmethod
+    def _format_feedback(regs: list[gates.Regression], concerns: list[str], note: str | None) -> str:
+        parts = []
+        if note:
+            parts.append(f"## Notes from the human reviewer (highest priority)\n{note}")
+        if concerns:
+            parts.append("## Reviewer concerns on the previous version\n" + "\n".join(f"- {c}" for c in concerns))
+        if regs:
+            parts.append("## Failing checks\n" + "\n\n".join(f"[{r.gate}] {r.reason}\n{r.details}" for r in regs))
+        return "\n\n".join(parts)
+
+    # ---------------------------------------------------------------- run
+    def run(
+        self,
+        pr: RoadmapPR,
+        push: bool = False,
+        dry_run: bool = False,
+        force: bool = False,
+        revise: bool = False,
+        note: str | None = None,
+        auto_approve: str | None = None,
+    ) -> Outcome:
+        merged = self.merged()
+        if pr.id in merged:
+            return Outcome(pr.id, "merged", message="already merged")
+        blockers = self.backlog.blockers(pr, merged, released=self.released())
+        if blockers and not force:
+            return Outcome(pr.id, "blocked", message="; ".join(blockers))
+        others = [p for p in self.state.in_flight(set(merged)) if p != pr.id]
+        if others and not force:
+            return Outcome(pr.id, "blocked", message=f"another PR is in flight: {', '.join(others)}")
+        has_branch = gitops.branch_exists(self.repo, pr.branch)
+        if has_branch and not revise:
+            return Outcome(pr.id, "blocked", message=f"branch {pr.branch} exists: use --revise to improve it, "
+                                                     f"or `reject {pr.id}` to start over")
+        if revise and not has_branch:
+            return Outcome(pr.id, "blocked", message="nothing to revise: no branch yet")
+
+        spec = self.spec(pr)
+        static = score(pr, self.policy)
+        if dry_run:
+            return Outcome(pr.id, "planned", static,
+                           f"branch {pr.branch}; spec {len(spec)} chars; verify {len(pr.verify)} cmd(s); "
+                           f"static risk {static.label()}")
+
+        base_sha = gitops.rev_parse(self.repo, self.policy.base_branch)
+        wt = self.worktree_path(pr)
+        logs = self.policy.reports_dir / f"{pr.id}-logs"
+        tokens = Tokens()
+
+        # 1. baseline on the untouched base commit (cached)
+        baseline = self.baseline(base_sha)
+
+        # 2. worktree (new, or existing branch rebased onto the current base for --revise)
+        gitops.add_worktree(self.repo, wt, pr.branch, base_sha)
+        feedback: str | None = None
+        if revise:
+            if self.drop_docs_commit(wt):
+                log.info("[%s] dropped the previous docs commit; it is rewritten at merge time", pr.id)
+            if not gitops.is_clean(wt):
+                gitops.commit_all(wt, f"{pr.id}: wip before revision")
+            try:
+                gitops.rebase(wt, base_sha)
+            except gitops.GitError as e:
+                return Outcome(pr.id, "failed", message=f"rebase onto {base_sha[:8]} failed: {e}")
+            log.info("[%s] pre-check of existing branch …", pr.id)
+            regs = self.check(pr, wt, baseline, logs / "precheck")
+            prior = self.state.get(pr.id)
+            feedback = self._format_feedback(regs, prior.get("review_concerns", []), note) or None
+            if feedback is None:
+                log.info("[%s] pre-check passes and there is no new feedback: skipping the implementer", pr.id)
+        elif note:
+            feedback = self._format_feedback([], [], note)
+        self.state.update(pr.id, status="in_progress", branch=pr.branch, worktree=str(wt), base=base_sha)
+
+        # 3. implement + gates, with feedback loop
+        max_attempts = self.policy.implementer.max_attempts
+        regs: list[gates.Regression] = []
+        attempt = 0
+        skip_implementer = revise and feedback is None
+        implementer_summary = self.state.get(pr.id).get("implementer_summary", "") if revise else ""
+        for attempt in range(1, max_attempts + 1):
+            if skip_implementer:
+                break
+            log.info("[%s] implementer attempt %d/%d (model: %s, effort: %s)%s …", pr.id, attempt, max_attempts,
+                     self.policy.implementer.model or "agy default", self.policy.implementer.effort or "default",
+                     " [revision]" if revise else "")
+            res, usage, stream = agents.run_implementer(pr, spec, self.policy, wt,
+                                                        logs / f"implementer-{attempt}.log", feedback, revision=revise)
+            tokens.add("implementer", usage)
+            self.actual_model = stream.model or self.actual_model
+            implementer_summary = (stream.response or implementer_summary or "").strip()
+            u = usage or {}
+            log.info("[%s] 🏁 implementer done in %s · %d tool calls · status %s · tokens %s",
+                     pr.id, fmt_duration(res.duration), stream.tool_calls, stream.status or ("timeout" if res.timed_out else res.returncode),
+                     f"{u.get('total_tokens', 0):,}" if u else "n/a")
+            if res.timed_out:
+                feedback = "The previous attempt timed out. Make a smaller, focused change."
+                regs = [gates.Regression("implementer", "timed out")]
+                continue
+            if not parse_numstat(gitops.numstat(wt, base_sha)):
+                feedback = "The previous attempt changed no files. Implement the specification."
+                regs = [gates.Regression("implementer", "no changes")]
+                continue
+            log.info("[%s] running gates …", pr.id)
+            regs = self.check(pr, wt, baseline, logs / f"gates-{attempt}")
+            if not regs:
+                break
+            feedback = self._format_feedback(regs, [], note)
+        else:
+            self.state.update(pr.id, status="failed", attempts=attempt, reason="gates")
+            risk = RiskResult(0, RED, ["gates failed after max attempts"])
+            report = self.write_report(pr, risk, None, None, attempt, regs, tokens)
+            return Outcome(pr.id, "failed", risk, f"gates failed after {attempt} attempts; see {report}")
+
+        # 4. forbidden-path check, commit
+        diff = analyze(parse_numstat(gitops.numstat(wt, base_sha)), self.policy)
+        if diff.forbidden:
+            risk = score(pr, self.policy, diff)
+            report = self.write_report(pr, risk, diff, None, attempt, [], tokens)
+            self.state.update(pr.id, status="failed", reason="forbidden paths", attempts=attempt)
+            return Outcome(pr.id, "blocked", risk, f"forbidden paths touched; see {report}")
+        prelim = score(pr, self.policy, diff, attempts=attempt)
+        gitops.commit_all(wt, self.commit_message(pr, prelim))
+        findings = self.suite_findings(wt, base_sha, baseline)
+        secrets = integrity.scan_secrets(gitops.diff_text(wt, base_sha), self.policy.reviewer.summarize_paths)
+        for f in findings:
+            log.warning("[%s] ⚠ tests: %s", pr.id, f)
+        for f in secrets:
+            log.warning("[%s] ⚠ secrets: %s", pr.id, f)
+
+        # 5. independent review (+ second opinion on risky PRs)
+        review = self.review(pr, spec, wt, base_sha, diff, static, logs, tokens,
+                             findings + [f"possible secret: {x}" for x in secrets])
+
+        # 6. final score; amend commit with the final risk trailer
+        risk = score(pr, self.policy, diff, review, attempts=attempt, test_findings=findings,
+                     secret_findings=secrets)
+        gitops.git("commit", "--amend", "-q", "-m", self.commit_message(pr, risk, review.summary), cwd=wt)
+        report = self.write_report(pr, risk, diff, review, attempt, [], tokens)
+        self.state.update(pr.id, attempts=attempt, risk=risk.tier, score=risk.score, report=str(report),
+                          review_concerns=review.concerns, tokens=tokens.by_role, base=base_sha,
+                          review_summary=review.summary, implementer_summary=implementer_summary[:4000],
+                          reviewer_approved=bool(review.available and review.approve),
+                          test_findings=findings, secret_findings=secrets)
+
+        # 7. hand-off
+        return self._publish(pr, risk, review, report, push, auto_approve=auto_approve,
+                             sensitive=bool(diff.sensitive))
+
+    def _can_local_auto_merge(
+        self, risk: RiskResult, review: ReviewVerdict | None, auto_approve: str | None, sensitive: bool = False
+    ) -> bool:
+        if not (review and review.available and review.approve and review.complete):
+            return False
+        if sensitive and not self.policy.merge.get("auto_merge_sensitive", False):
+            return False
+        if auto_approve == YELLOW:
+            return risk.tier in (GREEN, YELLOW)
+        if auto_approve == GREEN or self.policy.merge.get("local_auto_merge", False):
+            return risk.tier == GREEN
+        return False
+
+    def _publish(
+        self,
+        pr: RoadmapPR,
+        risk: RiskResult,
+        review: ReviewVerdict | None,
+        report: Path,
+        push: bool,
+        auto_approve: str | None = None,
+        sensitive: bool = False,
+    ) -> Outcome:
+        wt = self.worktree_path(pr)
+        if risk.tier == BLOCKED:
+            self.state.update(pr.id, status="failed", reason="blocked")
+            return Outcome(pr.id, "blocked", risk, f"see {report}")
+
+        if push:
+            if not github.available(self.repo):
+                self.state.update(pr.id, status="awaiting_approval")
+                return Outcome(pr.id, "awaiting_approval", risk,
+                               "gh CLI not available/authenticated; branch kept locally")
+            self.write_docs(pr, wt, approved=None)
+            github.push(wt, pr.branch)
+            url = github.open_pr(self.repo, self.policy.base_branch, pr.branch,
+                                 f"{pr.id}: {pr.title}", report.read_text(encoding="utf-8"),
+                                 [f"risk:{risk.tier}"])
+            if risk.tier == GREEN and (not sensitive or self.policy.merge.get("auto_merge_sensitive", False)):
+                github.enable_automerge(self.repo, url)
+            self.state.update(pr.id, status="pr_open", url=url)
+            return Outcome(pr.id, "pr_open", risk, url)
+
+        # local mode
+        if self._can_local_auto_merge(risk, review, auto_approve, sensitive):
+            out = self.approve(pr, auto=True, tier=risk.tier)
+            if out.status == "merged":
+                return out
+            log.warning("[%s] auto-merge failed: %s", pr.id, out.message)
+            self.state.update(pr.id, status="awaiting_approval")
+            return Outcome(pr.id, "awaiting_approval", risk, f"auto-merge failed: {out.message}")
+        self.state.update(pr.id, status="awaiting_approval")
+        hint = (f"report:  {report}\n"
+                f"review:  git diff {self.policy.base_branch}...{pr.branch}\n"
+                f"approve: uv run python -m tools.foreman approve {pr.id}\n"
+                f"revise:  uv run python -m tools.foreman run --pr {pr.id} --revise [--note \"…\"]\n"
+                f"reject:  uv run python -m tools.foreman reject {pr.id}")
+        return Outcome(pr.id, "awaiting_approval", risk, hint)
+
+    # ------------------------------------------------------ approve / reject
+    def approve(self, pr: RoadmapPR, auto: bool = False, tier: str = GREEN) -> Outcome:
+        if not gitops.branch_exists(self.repo, pr.branch):
+            return Outcome(pr.id, "failed", message=f"branch {pr.branch} not found")
+        # The gates ran on top of a specific base. If main moved since, the merged result was never tested.
+        base = self.policy.base_branch
+        head = gitops.rev_parse(self.repo, base)
+        if gitops.git("merge-base", base, pr.branch, cwd=self.repo) != head:
+            return Outcome(pr.id, "failed", message=(
+                f"{base} moved since {pr.id} was checked; the combination is untested. Re-check it with:\n"
+                f"  uv run python -m tools.foreman run --pr {pr.id} --revise   (rebases + re-runs all gates)"))
+        msg = self.work_message(pr)
+        wt = self.worktree_path(pr)
+        gitops.add_worktree(self.repo, wt, pr.branch, head)
+        self.write_docs(pr, wt, approved=f"auto ({tier})" if auto else "human")
+        if pr.id not in gitops.pr_ids_in(msg):
+            msg += f"\n\n{gitops.trailer('PR')}: {pr.id}\n"
+        approved = gitops.trailer("Approved")
+        msg = msg.rstrip() + (f"\n{approved}: auto ({tier})\n" if auto else f"\n{approved}: human\n")
+        try:
+            sha = gitops.squash_merge(self.repo, pr.branch, self.policy.base_branch, msg)
+        except gitops.GitError as e:
+            return Outcome(pr.id, "failed", message=str(e))
+        gitops.remove_worktree(self.repo, self.worktree_path(pr), pr.branch)
+        self.state.update(pr.id, status="merged", merge_sha=sha)
+        return Outcome(pr.id, "merged", message=f"merged into {self.policy.base_branch} as {sha[:8]}")
+
+    def reject(self, pr: RoadmapPR) -> Outcome:
+        gitops.remove_worktree(self.repo, self.worktree_path(pr), pr.branch)
+        self.state.record_rejection(pr.id)
+        return Outcome(pr.id, "rejected", message="branch and worktree removed")
