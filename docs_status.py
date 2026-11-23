@@ -189,6 +189,7 @@ def change_note(
     concerns: list[str] | None = None,
     files: list[tuple[str, int, int]] | None = None,
     added: list[str] | None = None,
+    spec_refresh: dict | None = None,
 ) -> str:
     """Markdown note kept in the repo: what the PR changed, in terms a later PR (and a human) can use."""
     lines = [f"# {pr.id}: {pr.title}", ""]
@@ -202,6 +203,10 @@ def change_note(
         lines += [f"> [!NOTE]\n> Merged in {DORMANT[pr.change_type]}: the default keeps the old behaviour.", ""]
     if summary.strip():
         lines += ["## What changed (independent review)", summary.strip(), ""]
+    sr = spec_refresh or {}
+    if sr.get("status") in ("updated", "rejected", "obsolete") or sr.get("questions"):
+        lines += [f"## Spec vs code at implementation time: {sr.get('status')}",
+                  *[f"- {c}" for c in sr.get("changes") or []], *[f"- ❓ {q}" for q in sr.get("questions") or []], ""]
     if implementer_summary.strip():
         lines += ["## Implementation notes (implementer)", implementer_summary.strip()[:4000], ""]
     if added:

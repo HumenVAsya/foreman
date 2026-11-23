@@ -72,8 +72,9 @@ def analyze(files: list[FileChange], policy: Policy) -> DiffReport:
     for f in files:
         lines = f.added + f.deleted
         rep.weighted_lines += lines * factor if _match(f.path, disc_paths) else lines
-        if _match(f.path, policy.forbidden_paths):
-            rep.forbidden.append(f.path)
+        living = tuple((policy.docs or {}).get("living", []) or ())
+        if _match(f.path, policy.forbidden_paths) and not (living and _match(f.path, living)):
+            rep.forbidden.append(f.path)  # living docs (e.g. .env.sample) are exempt: see docs_rules.py
         if _match(f.path, policy.sensitive_paths):
             rep.sensitive.append(f.path)
         if _match(f.path, policy.human_paths):

@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from tools.foreman import agents, docs_status, gates, github, gitops, integrity
+from tools.foreman import agents, docs_rules, docs_status, gates, github, gitops, integrity, spec_refresh
 from tools.foreman.backlog import Backlog, RoadmapPR, extract_spec
 from tools.foreman.config import Gate, Policy
 from tools.foreman.diffstat import DiffReport, analyze, parse_numstat
@@ -133,6 +133,7 @@ class Pipeline:
                     pr, risk=risk, approved=approved, summary=st.get("review_summary", ""),
                     implementer_summary=st.get("implementer_summary", ""),
                     concerns=st.get("review_concerns") or [], files=files, added=added,
+                    spec_refresh=st.get("spec_refresh") or None,
                 ), encoding="utf-8")
             docs_status.sync(self.policy, self.backlog, ref="HEAD", root=wt)
             committed = gitops.commit_all(
@@ -144,6 +145,42 @@ class Pipeline:
         if committed:
             log.info("[%s] 📝 docs: status blocks + change note committed on the branch", pr.id)
         return committed
+
+    # ------------------------------------------------------------- spec refresh
+    def refresh_spec(self, pr: RoadmapPR, spec: str, wt: Path, logs: Path, tokens: "Tokens",
+                     revise: bool = False) -> tuple[str, spec_refresh.SpecRefresh | None]:
+        """Spec for this run: the roadmap section, refreshed against the current code when configured."""
+        s = self.policy.spec_refresh
+        if s is None:
+            return spec, None
+        source = spec_refresh.digest(spec)
+        prior = self.state.get(pr.id).get("spec_refresh") or {}
+        if revise and prior.get("source_sha") == source and prior.get("status") != "unavailable":
+            r = spec_refresh.SpecRefresh.from_state(prior)
+            log.info("[%s] 📐 spec refresh: reusing the previous result (%s)", pr.id, r.status)
+            return r.effective(spec), r
+        tracked = gitops.git("ls-files", cwd=wt).splitlines()
+        context = spec_refresh.build_context(spec, wt, tracked, s.max_context_chars)
+        notes = spec_refresh.dependency_notes(self.policy, pr, wt)
+        log.info("[%s] 📐 spec refresh (model: %s, context %d chars) …", pr.id, s.model or "agy default", len(context))
+        r, usage = agents.run_spec_refresh(pr, spec, context, notes, self.policy, wt, logs / "spec-refresh.log")
+        tokens.add("spec-refresh", usage)
+        if r.status == "updated":
+            problems = spec_refresh.validate(spec, r.spec)
+            if problems:
+                log.warning("[%s] 📐 refreshed spec discarded: %s", pr.id, "; ".join(problems))
+                r = spec_refresh.SpecRefresh("rejected", "", r.changes + [f"discarded by foreman: {p}" for p in problems],
+                                             r.questions)
+        self.state.update(pr.id, spec_refresh=r.to_state(source))
+        self.policy.reports_dir.mkdir(parents=True, exist_ok=True)
+        if r.status == "updated":
+            (self.policy.reports_dir / f"{pr.id}-spec.md").write_text(r.effective(spec) + "\n", encoding="utf-8")
+        icon = {"current": "✔", "updated": "✎", "obsolete": "⚠", "rejected": "✘", "unavailable": "–"}.get(r.status, "?")
+        log.info("[%s] 📐 spec %s %s%s", pr.id, icon, r.status,
+                 "" if not r.changes else " — " + "; ".join(r.changes)[:300])
+        for q in r.questions:
+            log.info("[%s]    ? %s", pr.id, q[:240])
+        return r.effective(spec), r
 
     def baseline(self, base_sha: str) -> dict[str, gates.GateResult]:
         """Gate results on the untouched base commit, in a throwaway detached worktree (cached)."""
@@ -161,7 +198,17 @@ class Pipeline:
         gates.save_baseline(self.policy, base_sha, results)
         return results
 
-    def check(self, pr: RoadmapPR, wt: Path, baseline: dict, log_dir: Path) -> list[gates.Regression]:
+    def docs_violations(self, pr: RoadmapPR, wt: Path, base_sha: str) -> list[docs_rules.Violation]:
+        """Living-docs rules (foreman.yaml docs.rules) on the worktree vs base, uncommitted changes included."""
+        if not docs_rules.rules(self.policy):
+            return []
+        gitops.git("add", "-A", "--intent-to-add", ".", cwd=wt, check=False)
+        diff = gitops.git("diff", base_sha, cwd=wt, check=False)
+        status = gitops.git("diff", "--name-status", base_sha, cwd=wt, check=False)
+        return docs_rules.check(self.policy, diff, status, exempt=pr.docs_exempt)
+
+    def check(self, pr: RoadmapPR, wt: Path, baseline: dict, log_dir: Path,
+              base_sha: str | None = None) -> list[gates.Regression]:
         current = gates.run_all(self.policy.gates, wt, log_dir, label=pr.id)
         self.last_results = current
         regs = gates.regressions(current, baseline)
@@ -177,6 +224,13 @@ class Pipeline:
                 "checks may pass here and fail on a clean checkout",
                 "\n".join(hidden[:30]) + "\nRename or move them so .gitignore no longer matches "
                 "(do not edit .gitignore), or delete them if they are not needed."))
+        base_sha = base_sha or gitops.git("merge-base", self.policy.base_branch, "HEAD", cwd=wt)
+        missing_docs = self.docs_violations(pr, wt, base_sha)
+        if missing_docs:
+            regs.append(gates.Regression(
+                "docs", f"{len(missing_docs)} documentation rule(s) violated: the docs no longer match the change",
+                "\n".join(v.text() for v in missing_docs)
+                + "\nUpdate the named file(s) in this PR: only the parts your change made outdated."))
         if regs:
             log.warning("[%s] ✘ %d check(s) failing vs baseline:", pr.id, len(regs))
             for r in regs:
@@ -194,6 +248,9 @@ class Pipeline:
     def review_checks(self, pr: RoadmapPR, findings: list[str] | None = None) -> str:
         lines = [f"- gate `{g.name}`: no new failures vs base (`{g.cmd}`)" for g in self.policy.gates]
         lines += [f"- PR verification `{c}`: exit 0" for c in pr.verify]
+        if docs_rules.rules(self.policy):
+            lines.append("- documentation rules (" + ", ".join(r.name for r in docs_rules.rules(self.policy))
+                         + "): satisfied")
         if findings:
             lines.append("- INTEGRITY WARNINGS (tests weakened / possible secrets; check whether each is justified):")
             lines += [f"  - {f}" for f in findings]
@@ -305,6 +362,13 @@ class Pipeline:
                               for k, v in review.checklist.items()]
             else:
                 lines += [f"- {c}" for c in review.concerns]
+        sr = self.state.get(pr.id).get("spec_refresh") or {}
+        if sr:
+            lines += ["", f"## Spec refresh: {sr.get('status')}"]
+            lines += [f"- {c}" for c in sr.get("changes") or []] or ["- no changes"]
+            lines += [f"- ❓ {q}" for q in sr.get("questions") or []]
+            if sr.get("status") == "updated":
+                lines.append(f"- refreshed spec: `{self.policy.reports_dir / (pr.id + '-spec.md')}`")
         if pr.verify:
             lines += ["", "## PR-specific verification", *[f"- `{c}`" for c in pr.verify]]
         if regressions:
@@ -337,6 +401,7 @@ class Pipeline:
         revise: bool = False,
         note: str | None = None,
         auto_approve: str | None = None,
+        no_refresh: bool = False,
     ) -> Outcome:
         merged = self.merged()
         if pr.id in merged:
@@ -382,7 +447,7 @@ class Pipeline:
             except gitops.GitError as e:
                 return Outcome(pr.id, "failed", message=f"rebase onto {base_sha[:8]} failed: {e}")
             log.info("[%s] pre-check of existing branch …", pr.id)
-            regs = self.check(pr, wt, baseline, logs / "precheck")
+            regs = self.check(pr, wt, baseline, logs / "precheck", base_sha)
             prior = self.state.get(pr.id)
             feedback = self._format_feedback(regs, prior.get("review_concerns", []), note) or None
             if feedback is None:
@@ -390,6 +455,20 @@ class Pipeline:
         elif note:
             feedback = self._format_feedback([], [], note)
         self.state.update(pr.id, status="in_progress", branch=pr.branch, worktree=str(wt), base=base_sha)
+
+        # 2b. spec refresh: does the spec still match the code? (implementer and reviewer get the result)
+        if not no_refresh:
+            spec, refreshed = self.refresh_spec(pr, spec, wt, logs, tokens, revise=revise)
+            if refreshed is not None and refreshed.status == "obsolete" and not force:
+                if not revise:  # nothing was implemented: do not leave an empty branch behind
+                    gitops.remove_worktree(self.repo, wt, pr.branch)
+                self.state.update(pr.id, status="failed", reason="spec obsolete")
+                risk = RiskResult(0, RED, ["spec refresh: the spec looks obsolete against the current code"])
+                report = self.write_report(pr, risk, None, None, 0, [], tokens)
+                why = "; ".join(refreshed.changes) or "no reason given"
+                return Outcome(pr.id, "blocked", risk,
+                               f"spec looks obsolete: {why}\nreport: {report}\nfix the spec in the roadmap, or run "
+                               f"again with --no-refresh (use the spec as written) or --force")
 
         # 3. implement + gates, with feedback loop
         max_attempts = self.policy.implementer.max_attempts
@@ -421,7 +500,7 @@ class Pipeline:
                 regs = [gates.Regression("implementer", "no changes")]
                 continue
             log.info("[%s] running gates …", pr.id)
-            regs = self.check(pr, wt, baseline, logs / f"gates-{attempt}")
+            regs = self.check(pr, wt, baseline, logs / f"gates-{attempt}", base_sha)
             if not regs:
                 break
             feedback = self._format_feedback(regs, [], note)

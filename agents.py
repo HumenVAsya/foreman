@@ -26,7 +26,10 @@ CHECKLIST = (
     "no_tests_weakened",
     "no_bugs",
     "production_output_safe",
+    "docs_updated",
 )
+# A failed item here is a real but low-impact gap: reported as a minor concern, it does not block approval.
+CHECKLIST_MINOR = frozenset({"docs_updated"})
 _CHECK_ITEM = {
     "type": "object",
     "properties": {"ok": {"type": "boolean"}, "evidence": {"type": "string"}},
@@ -129,6 +132,11 @@ def build_implementer_prompt(
         gates="\n".join(f"- `{g.cmd}`" for g in policy.gates),
         verify="\n".join(f"- `{c}` (must exit 0)" for c in pr.verify) or "- (none)",
     )
+    from tools.foreman import docs_rules
+
+    docs = docs_rules.prompt_section(policy)
+    if docs:
+        prompt += "\n\n" + docs + "\n"
     if revision:
         prompt += (
             "\n\n## This is a REVISION\n"
@@ -214,9 +222,14 @@ def parse_review(output: str, reviewer: str = "") -> ReviewVerdict:
     has_serious = any(i.severity in ("blocker", "major") for i in issues)
     for key in CHECKLIST:
         item = checklist.get(key)
-        if isinstance(item, dict) and item.get("ok") is False and not has_serious:
-            issues.append(Issue("major", f"checklist '{key}' failed", evidence=str(item.get("evidence", "")),
-                                reviewer=reviewer))
+        if isinstance(item, dict) and item.get("ok") is False:
+            if key in CHECKLIST_MINOR:
+                if not any(key in i.problem for i in issues):
+                    issues.append(Issue("minor", f"checklist '{key}' failed", evidence=str(item.get("evidence", "")),
+                                        reviewer=reviewer))
+            elif not has_serious:
+                issues.append(Issue("major", f"checklist '{key}' failed", evidence=str(item.get("evidence", "")),
+                                    reviewer=reviewer))
     # An approval with no checklist or no evidence at all is a rubber stamp, not a review.
     if checklist:
         missing = [k for k in CHECKLIST if not str((checklist.get(k) or {}).get("evidence", "")).strip()]
@@ -402,7 +415,8 @@ def shape_review_diff(diff: str, policy: Policy) -> str:
 
 
 def build_reviewer_prompt(
-    pr: RoadmapPR, spec: str, diff: str, max_diff_chars: int, context: str = "", checks: str = ""
+    pr: RoadmapPR, spec: str, diff: str, max_diff_chars: int, context: str = "", checks: str = "",
+    living_docs: str = "",
 ) -> tuple[str, bool]:
     template = (PROMPTS_DIR / "reviewer.md").read_text(encoding="utf-8")
     truncated = len(diff) > max_diff_chars
@@ -414,6 +428,7 @@ def build_reviewer_prompt(
     prompt = template.format(
         pr_id=pr.id, title=pr.title, spec=spec, diff=shown, diff_note=note,
         context=context or "(none)", checks=checks or "(not provided)",
+        living_docs=living_docs or "(none configured)",
     )
     return prompt, truncated
 
@@ -432,7 +447,10 @@ def run_reviewer(
     s = policy.reviewer
     if model:
         s = replace(s, model=model, effort=None)
-    prompt, truncated = build_reviewer_prompt(pr, spec, diff, s.max_diff_chars, context, checks)
+    from tools.foreman import docs_rules
+
+    living = ", ".join(f"`{d}`" for d in docs_rules.living(policy))
+    prompt, truncated = build_reviewer_prompt(pr, spec, diff, s.max_diff_chars, context, checks, living)
     cmd = _base_cmd(s, prompt, "plan", disable_slash=False)
     cmd += ["--json-schema", json.dumps(REVIEW_SCHEMA), "--print-timeout", f"{s.timeout}s"]
     if s.sandbox:
@@ -459,3 +477,47 @@ def run_reviewer(
         verdict.complete = False
         verdict.incomplete_reasons.append(f"diff truncated at {s.max_diff_chars} chars for {name}")
     return verdict, (total or None)
+
+
+# ------------------------------------------------------------ spec refresh
+def build_spec_refresh_prompt(pr: RoadmapPR, spec: str, context: str, notes: str, policy: Policy) -> str:
+    template = (PROMPTS_DIR / "spec_refresh.md").read_text(encoding="utf-8")
+    return template.format(pr_id=pr.id, title=pr.title, spec_id=pr.spec_id, spec=spec, context=context,
+                           notes=notes, roadmap_md=_rel(policy.roadmap_md, policy.repo_root))
+
+
+def run_spec_refresh(
+    pr: RoadmapPR, spec: str, context: str, notes: str, policy: Policy, worktree: Path, log_path: Path,
+):
+    """Ask the refresher model whether the spec still matches the code. Never raises: failures are 'unavailable'."""
+    from tools.foreman import spec_refresh
+
+    s = policy.spec_refresh
+    if s is None:
+        return spec_refresh.SpecRefresh("unavailable", changes=["spec refresh is not configured"]), None
+    try:
+        prompt = build_spec_refresh_prompt(pr, spec, context, notes, policy)
+        cmd = _base_cmd(s, prompt, "plan", disable_slash=False)
+    except AgentError as e:
+        return spec_refresh.SpecRefresh("unavailable", changes=[str(e)]), None
+    cmd += ["--json-schema", json.dumps(spec_refresh.SCHEMA), "--print-timeout", f"{s.timeout}s"]
+    if s.sandbox:
+        cmd.append("--sandbox")
+    name = s.model or "agy default"
+    total: dict[str, int] = {}
+    result = spec_refresh.SpecRefresh("unavailable", changes=["spec refresher not run"])
+    for attempt in (1, 2):  # one retry if the model returned nothing usable
+        res = proc.run(cmd, cwd=worktree, timeout=s.timeout + 60,
+                       log_path=log_path.with_name(f"{log_path.stem}-{attempt}{log_path.suffix}"),
+                       on_tick=lambda t: _log.info("[%s] ⏳ spec refresh %s %s", pr.id, name, proc.fmt_duration(t)),
+                       tick_every=30)
+        for k, v in (usage_of(res.output) or {}).items():
+            if isinstance(v, int):
+                total[k] = total.get(k, 0) + v
+        if res.timed_out:
+            result = spec_refresh.SpecRefresh("unavailable", changes=["spec refresher timed out"])
+            continue
+        result = spec_refresh.parse(envelope(res.output))
+        if result.status != "unavailable":
+            break
+    return result, (total or None)

@@ -142,7 +142,7 @@ def _pipe(policy, repo, tmp_path, docs=None):
         "status": [{"file": "docs/ROADMAP.md", "block": "prs"}, {"file": "docs/AUDIT.md", "block": "issues"}],
         "changes_dir": "docs/changes",
     }
-    pol = replace(policy, repo_root=repo, work_dir=tmp_path / "wd", docs=docs)
+    pol = replace(policy, repo_root=repo, work_dir=tmp_path / "wd", docs=docs, spec_refresh=None)
     return Pipeline(pol, mini_backlog(), State(tmp_path / "wd" / "state.json"))
 
 

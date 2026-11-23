@@ -215,7 +215,7 @@ def _pipe(policy, backlog, repo, tmp_path):
     from tools.foreman.pipeline import Pipeline
     from tools.foreman.state import State
 
-    pol = replace(policy, repo_root=repo, work_dir=tmp_path / "wd")
+    pol = replace(policy, repo_root=repo, work_dir=tmp_path / "wd", spec_refresh=None)  # never call a real agent
     return Pipeline(pol, backlog, State(tmp_path / "wd" / "state.json"))
 
 

@@ -40,6 +40,7 @@ class RoadmapPR:
     manual_only: bool = False
     spec: str | None = None
     verify: tuple[str, ...] = ()
+    docs_exempt: tuple[str, ...] = ()  # docs rules (foreman.yaml docs.rules) this PR may skip
 
     @property
     def priority(self) -> float:
@@ -86,6 +87,7 @@ class Backlog:
                     manual_only=bool(entry.get("manual_only", False)),
                     spec=entry.get("spec"),
                     verify=tuple(entry.get("verify", [])),
+                    docs_exempt=tuple(entry.get("docs_exempt", [])),
                 )
             )
         return cls(items)

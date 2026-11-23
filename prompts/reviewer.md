@@ -38,6 +38,11 @@ For every item give `ok` and one sentence of `evidence` pointing to a concrete f
 - `no_tests_weakened`: no existing test, assert, fixture or marker was removed, skipped, loosened or made vacuous.
 - `no_bugs`: no wrong error handling, unbound/None variables on some path, missing awaits, resource leaks, races, blocking calls in async code, or hard-coded secrets.
 - `production_output_safe`: no unintended change to generated landing output, files written, or ticket status.
+- `docs_updated`: the living docs listed below still describe the code after this change (new modules, settings/env
+  variables, public functions, outputs, state transitions, run instructions). Not ok = something they describe is now
+  wrong or missing. This item alone is reported as minor and does not block approval.
+
+Living docs in this repository: {living_docs}
 
 Concern severities:
 - `blocker`: will break production, lose data, leak secrets, or the PR does not do what the spec asks.
@@ -46,7 +51,7 @@ Concern severities:
 Report only problems you can point to in the diff or the context. If the diff was truncated, say which part you could not see.
 
 Return JSON only:
-- "approve": true only if you would merge this as-is. Must be false if any concern is blocker or major, or any checklist item is not ok.
-- "checklist": an object with the six keys above, each {{"ok": bool, "evidence": string}}.
+- "approve": true only if you would merge this as-is. Must be false if any concern is blocker or major, or any checklist item other than `docs_updated` is not ok.
+- "checklist": an object with the seven keys above, each {{"ok": bool, "evidence": string}}.
 - "concerns": list of {{"severity": "blocker"|"major"|"minor", "file": string, "problem": string, "evidence": string}} (empty list if none).
 - "summary": 1-3 sentences.

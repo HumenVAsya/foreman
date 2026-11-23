@@ -58,6 +58,7 @@ class Policy:
     soak_from: str = "merge"            # "merge" | "release" (first rel-* tag containing the deps)
     release_tag_pattern: str = "rel-*"
     docs: dict[str, Any] = field(default_factory=dict)  # status blocks + change notes (docs_status.py)
+    spec_refresh: AgentSettings | None = None           # check the spec against current code (spec_refresh.py)
 
     @property
     def worktrees_dir(self) -> Path:
@@ -111,4 +112,6 @@ def load_policy(repo_root: Path, path: Path | None = None) -> Policy:
         soak_from=str(raw.get("soak_from", "merge")),
         release_tag_pattern=str(raw.get("release_tag_pattern", "rel-*")),
         docs=raw.get("docs") or {},
+        spec_refresh=_agent(raw["spec_refresh"]) if (raw.get("spec_refresh") or {}).get("enabled", True)
+        and raw.get("spec_refresh") else None,
     )
