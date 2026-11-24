@@ -25,9 +25,16 @@ def _setup() -> Pipeline:
 
 
 def cmd_status(p: Pipeline, args) -> int:
+    from tools.foreman import drift
+
     merged = p.merged()
     released = p.released()
-    print(f"{'PR':<7} {'state':<18} {'static risk':<14} {'I/E':<5} title")
+    try:
+        where = drift.deployment_column(p.policy, p.backlog)
+    except (drift.DriftConfigError, gitops.GitError) as e:
+        print(f"(prod column unavailable: {e})")
+        where = {}
+    print(f"{'PR':<7} {'state':<18} {'prod':<22} {'static risk':<14} {'I/E':<5} title")
     for pr in p.backlog:
         st = p.state.get(pr.id).get("status", "")
         if pr.id in merged:
@@ -39,7 +46,8 @@ def cmd_status(p: Pipeline, args) -> int:
             status = "ready" if not blockers else "blocked"
         r = score(pr, p.policy)
         manual = " (manual)" if pr.manual_only else ""
-        print(f"{pr.id:<7} {status:<18} {r.label():<14} {pr.impact}/{pr.effort:<3} {pr.title}{manual}")
+        print(f"{pr.id:<7} {status:<18} {where.get(pr.id, ''):<22} {r.label():<14} {pr.impact}/{pr.effort:<3} "
+              f"{pr.title}{manual}")
     done = sum(1 for pr in p.backlog if pr.id in merged)
     print(f"\n{done}/{len(p.backlog)} merged")
     return 0
@@ -285,6 +293,19 @@ def cmd_docs(p: Pipeline, args) -> int:
     return 0
 
 
+def cmd_drift(p: Pipeline, args) -> int:
+    """Desired vs actual state (docs/foreman/F-01-drift.md). Read-only; exit 1 on unaccepted red findings."""
+    from tools.foreman import drift
+
+    try:
+        report = drift.run(p.policy, p.backlog)
+    except drift.DriftConfigError as e:
+        print(f"foreman.yaml: {e}", file=sys.stderr)
+        return 2
+    print(drift.render_json(report) if args.json else drift.render_text(report, show_all=args.all))
+    return report.exit_code
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="foreman", description="foreman: risk-gated delivery of roadmap PRs by agents.")
     ap.add_argument("-v", "--verbose", action="store_true")
@@ -318,6 +339,9 @@ def build_parser() -> argparse.ArgumentParser:
     d = sub.add_parser("docs", help="regenerate the status blocks in docs/ from git (--check for CI)")
     d.add_argument("--check", action="store_true", help="do not write; exit 1 if the docs are out of date")
     d.add_argument("--ref", default="HEAD", help="ref whose history defines what is merged (default: HEAD)")
+    f = sub.add_parser("drift", help="read-only: differences between the desired and the actual state")
+    f.add_argument("--json", action="store_true", help="machine-readable output (for agents)")
+    f.add_argument("--all", action="store_true", help="also show accepted findings and details of info findings")
     sub.add_parser("stats", help="calibration: bot risk tier vs your decisions, reviewer approval rate, cost")
     c = sub.add_parser("check-reviewer", help="run the reviewer model(s) on a canary PR with a planted bug")
     c.add_argument("--model", help="check only this model (default: reviewer.model and reviewer.second_model)")
@@ -327,7 +351,7 @@ def build_parser() -> argparse.ArgumentParser:
 COMMANDS = {
     "status": cmd_status, "next": cmd_next, "show": cmd_show, "run": cmd_run,
     "approve": cmd_approve, "reject": cmd_reject, "sweep": cmd_sweep,
-    "check-reviewer": cmd_check_reviewer, "stats": cmd_stats, "docs": cmd_docs,
+    "check-reviewer": cmd_check_reviewer, "stats": cmd_stats, "docs": cmd_docs, "drift": cmd_drift,
 }
 
 

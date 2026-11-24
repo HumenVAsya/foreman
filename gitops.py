@@ -25,6 +25,16 @@ def pr_ids_in(message: str) -> list[str]:
     return _TRAILER_RE.findall(message)
 
 
+# Any trailer that ties a commit to foreman's record: a roadmap PR, its docs commit, or a declared manual
+# change ("Foreman-Manual: <reason>", written by a human, never by foreman). drift.py reports the rest.
+_TRACE_RE = re.compile(rf"^(?:{_PREFIXES})-(?:PR|Docs|Manual):\s*\S", re.M)
+
+
+def is_traced(message: str) -> bool:
+    """True when a commit message carries a foreman trailer (PR, Docs or Manual)."""
+    return bool(_TRACE_RE.search(message))
+
+
 class GitError(RuntimeError):
     pass
 
