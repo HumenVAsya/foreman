@@ -28,7 +28,7 @@ from tools.foreman.state import IN_FLIGHT, State
 
 SEVERITIES = ("red", "warn", "info")
 ICON = {"red": "🔴", "warn": "🟡", "info": "ℹ️"}
-AREAS = ("prod", "manual", "env", "flags", "docs", "workspace")
+AREAS = ("cycle", "prod", "manual", "env", "flags", "docs", "workspace")
 STALE_STATE_DAYS = 7
 _KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -446,8 +446,34 @@ def check_workspace(ctx: Context) -> list[Finding]:
     return out
 
 
+def check_cycle(ctx: Context) -> list[Finding]:
+    """The approved cycle (docs/foreman/F-04-cycles.md): overdue, ready to close, invalid plan files."""
+    from tools.foreman import cycles
+
+    try:
+        all_ = cycles.all_cycles(ctx.policy)
+        act = cycles.active(all_)
+    except cycles.CycleError as e:
+        return [Finding("cycle:invalid", "red", "cycle", str(e), action="fix docs/cycles/<id>/plan.md")]
+    if not act:
+        if all_:
+            return [Finding("cycle:none-approved", "info", "cycle", "no approved cycle: only urgent PRs run",
+                            action="uv run python -m tools.foreman cycle status")]
+        return []
+    where = deployment_column(ctx.policy, ctx.backlog, ctx.now)
+    today = ctx.now.date()
+    why = cycles.close_reason(act, where, today)
+    if why and act.deadline and today > act.deadline:
+        return [Finding(f"cycle:overdue:{act.id}", "warn", "cycle", f"cycle {act.id}: {why}",
+                        action=f"uv run python -m tools.foreman cycle close {act.id}")]
+    if why:
+        return [Finding(f"cycle:done:{act.id}", "info", "cycle", f"cycle {act.id}: {why}",
+                        action=f"uv run python -m tools.foreman cycle close {act.id}")]
+    return []
+
+
 CHECKS: tuple[Callable[[Context], list[Finding]], ...] = (
-    check_prod, check_manual, check_env, check_flags, check_docs, check_workspace,
+    check_cycle, check_prod, check_manual, check_env, check_flags, check_docs, check_workspace,
 )
 
 

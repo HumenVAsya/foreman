@@ -8,7 +8,7 @@ import re
 import sys
 from pathlib import Path
 
-from tools.foreman import agents, github, gitops
+from tools.foreman import agents, cycles, github, gitops
 from tools.foreman.backlog import Backlog, BacklogError, RoadmapPR
 from tools.foreman.config import load_policy
 from tools.foreman.pipeline import Pipeline
@@ -58,7 +58,9 @@ def cmd_next(p: Pipeline, args) -> int:
     inflight = p.state.in_flight(set(merged))
     if inflight:
         print(f"In flight: {', '.join(inflight)} (approve/reject it first)")
-    ready = p.backlog.ready(merged, released=p.released())
+    ready, note = cycles.filter_ready(p.policy, p.backlog.ready(merged, released=p.released()))
+    if note:
+        print(note)
     if not ready:
         print("Nothing is ready.")
         return 0
@@ -88,7 +90,9 @@ def cmd_run(p: Pipeline, args) -> int:
         elif args.pr:
             pr = p.backlog.get(args.pr)
         else:
-            ready = p.backlog.ready(p.merged(), released=p.released())
+            ready, note = cycles.filter_ready(p.policy, p.backlog.ready(p.merged(), released=p.released()))
+            if note:
+                print(note)
             if not ready:
                 print("Nothing is ready.")
                 break
@@ -306,6 +310,49 @@ def cmd_drift(p: Pipeline, args) -> int:
     return report.exit_code
 
 
+def cmd_cycle(p: Pipeline, args) -> int:
+    """Improvement cycles (docs/foreman/F-04-cycles.md)."""
+    from datetime import datetime, timezone
+
+    from tools.foreman import drift
+
+    today = datetime.now(timezone.utc).date()
+    try:
+        if args.action == "new":
+            d = cycles.new(p.policy, args.id)
+            print(f"created {d.relative_to(p.repo)}/: fill in analysis.md, then the goals and PRs in plan.md")
+            return 0
+        if args.action == "approve":
+            c = cycles.approve(p.policy, p.backlog, set(p.merged()), args.id)
+            print(f"{c.id} approved, deadline {c.deadline}. `run --next` now picks PRs of this cycle only.")
+            return 0
+        if args.action == "amend":
+            c = cycles.amend(p.policy, p.backlog, args.id, args.add or [], args.remove or [], args.goal,
+                             args.reason or "")
+            print(f"{c.id}: {len(c.prs)} PRs; change recorded")
+            return 0
+        where = drift.deployment_column(p.policy, p.backlog)
+        if args.action == "close":
+            report = drift.run(p.policy, p.backlog)
+            counts = {s: report.count(s) for s in drift.SEVERITIES}
+            c = cycles.close(p.policy, args.id, where, counts)
+            print(f"{c.id} closed; retro draft: {(c.dir / 'retro.md').relative_to(p.repo)}")
+            return 0
+        c = cycles.get(p.policy, args.id)
+        if args.action == "analyze":
+            drift_text = drift.render_text(drift.run(p.policy, p.backlog), show_all=True)
+            status = "\n".join(f"{pr.id:<7} {where.get(pr.id) or ('ready' if not p.backlog.blockers(pr, p.merged(), released=p.released()) else 'blocked'):<24} {pr.title}"
+                               for pr in p.backlog if where.get(pr.id) != "deployed")
+            out = cycles.analysis_input(p.policy, c, drift_text, status)
+            print(f"facts collected: {out.relative_to(p.repo)}\nnext: write analysis.md from it, then the plan")
+            return 0
+        print(cycles.render_status(c, where, today))
+        return 0
+    except (cycles.CycleError, drift.DriftConfigError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="foreman", description="foreman: risk-gated delivery of roadmap PRs by agents.")
     ap.add_argument("-v", "--verbose", action="store_true")
@@ -339,6 +386,13 @@ def build_parser() -> argparse.ArgumentParser:
     d = sub.add_parser("docs", help="regenerate the status blocks in docs/ from git (--check for CI)")
     d.add_argument("--check", action="store_true", help="do not write; exit 1 if the docs are out of date")
     d.add_argument("--ref", default="HEAD", help="ref whose history defines what is merged (default: HEAD)")
+    cy = sub.add_parser("cycle", help="improvement cycles: status / new / analyze / approve / amend / close")
+    cy.add_argument("action", choices=["status", "new", "analyze", "approve", "amend", "close"])
+    cy.add_argument("id", nargs="?", help="cycle id, e.g. 2026-12-C2 (default: the approved one, else the newest draft)")
+    cy.add_argument("--add", nargs="+", metavar="PR", help="amend: PRs to add")
+    cy.add_argument("--remove", nargs="+", metavar="PR", help="amend: PRs to remove")
+    cy.add_argument("--goal", help="amend: goal of the added PRs (G1, G2, …)")
+    cy.add_argument("--reason", help="amend: why the plan changes (required)")
     f = sub.add_parser("drift", help="read-only: differences between the desired and the actual state")
     f.add_argument("--json", action="store_true", help="machine-readable output (for agents)")
     f.add_argument("--all", action="store_true", help="also show accepted findings and details of info findings")
@@ -352,6 +406,7 @@ COMMANDS = {
     "status": cmd_status, "next": cmd_next, "show": cmd_show, "run": cmd_run,
     "approve": cmd_approve, "reject": cmd_reject, "sweep": cmd_sweep,
     "check-reviewer": cmd_check_reviewer, "stats": cmd_stats, "docs": cmd_docs, "drift": cmd_drift,
+    "cycle": cmd_cycle,
 }
 
 
@@ -361,7 +416,7 @@ def main(argv: list[str] | None = None) -> int:
                         format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
     try:
         return COMMANDS[args.cmd](_setup(), args)
-    except (BacklogError, gitops.GitError, github.GitHubError) as e:
+    except (BacklogError, gitops.GitError, github.GitHubError, cycles.CycleError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
 

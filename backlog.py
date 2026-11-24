@@ -42,6 +42,7 @@ class RoadmapPR:
     verify: tuple[str, ...] = ()
     docs_exempt: tuple[str, ...] = ()  # docs rules (foreman.yaml docs.rules) this PR may skip
     dormant: str | None = None  # what stays OFF after the merge, e.g. "TICKET_RETRY_ENABLED=false"
+    urgent: bool = False        # interrupt lane: may run outside the approved cycle (docs/foreman/F-04-cycles.md)
 
     @property
     def priority(self) -> float:
@@ -90,6 +91,7 @@ class Backlog:
                     verify=tuple(entry.get("verify", [])),
                     docs_exempt=tuple(entry.get("docs_exempt", [])),
                     dormant=str(entry["dormant"]) if entry.get("dormant") else None,
+                    urgent=bool(entry.get("urgent", False)),
                 )
             )
         return cls(items)
