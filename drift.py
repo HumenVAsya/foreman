@@ -461,7 +461,7 @@ def check_cycle(ctx: Context) -> list[Finding]:
                             action="uv run python -m tools.foreman cycle status")]
         return []
     where = deployment_column(ctx.policy, ctx.backlog, ctx.now)
-    today = ctx.now.date()
+    today = ctx.now.astimezone().date()  # local calendar day, like the cycle deadline
     why = cycles.close_reason(act, where, today)
     if why and act.deadline and today > act.deadline:
         return [Finding(f"cycle:overdue:{act.id}", "warn", "cycle", f"cycle {act.id}: {why}",

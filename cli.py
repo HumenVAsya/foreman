@@ -312,11 +312,9 @@ def cmd_drift(p: Pipeline, args) -> int:
 
 def cmd_cycle(p: Pipeline, args) -> int:
     """Improvement cycles (docs/foreman/F-04-cycles.md)."""
-    from datetime import datetime, timezone
-
     from tools.foreman import drift
 
-    today = datetime.now(timezone.utc).date()
+    today = cycles.local_today()
     try:
         if args.action == "new":
             d = cycles.new(p.policy, args.id)

@@ -77,6 +77,11 @@ class Cycle:
         self.path.write_text(f"---\n{front}\n---\n{self.body}", encoding="utf-8")
 
 
+def local_today() -> date:
+    """Today on the owner's clock: approvals and deadlines are calendar days where the owner is, not UTC."""
+    return datetime.now().astimezone().date()
+
+
 def _as_date(v: Any) -> date:
     return v if isinstance(v, date) else date.fromisoformat(str(v))
 
@@ -240,7 +245,7 @@ def approve(policy: Policy, backlog: Backlog, merged: set[str], cycle_id: str | 
     errors = validate(c, backlog, merged)
     if errors:
         raise CycleError(f"{c.id} cannot be approved:\n- " + "\n- ".join(errors))
-    today = today or datetime.now(timezone.utc).date()
+    today = today or local_today()
     days = int(c.meta.get("deadline_days", DEFAULT_DEADLINE_DAYS))
     c.meta.update(status="approved", approved=today.isoformat(), deadline=(today + timedelta(days=days)).isoformat())
     c.save()
@@ -272,7 +277,7 @@ def amend(policy: Policy, backlog: Backlog, cycle_id: str | None, add: list[str]
         prs.append({"id": pid, "goal": g})
     if len(prs) > c.max_prs:
         raise CycleError(f"{len(prs)} PRs > max_prs {c.max_prs}: something has to go out (--remove)")
-    today = today or datetime.now(timezone.utc).date()
+    today = today or local_today()
     c.meta["prs"] = prs
     c.meta.setdefault("amendments", [])
     c.meta["amendments"] = list(c.meta["amendments"] or []) + [
@@ -295,7 +300,7 @@ def close(policy: Policy, cycle_id: str | None, where: dict[str, str], drift_cou
     c = get(policy, cycle_id)
     if c.status != "approved":
         raise CycleError(f"{c.id} is {c.status}, only an approved cycle can be closed")
-    today = today or datetime.now(timezone.utc).date()
+    today = today or local_today()
     retro = c.dir / "retro.md"
     if not retro.exists():
         retro.write_text(render_retro(c, where, drift_counts, today), encoding="utf-8")
