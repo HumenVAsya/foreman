@@ -196,3 +196,14 @@ def test_repository_first_cycle_can_be_approved(policy, backlog):
     if c.status != "draft":
         pytest.skip(f"2026-11-C1 is {c.status}")
     assert cycles.validate(c, backlog, set(gitops.merged_prs(policy.repo_root, policy.base_branch))) == []
+
+
+def test_one_foreman_process_per_repository(tmp_path):
+    from tools.foreman.state import AlreadyRunning, run_lock
+
+    with run_lock(tmp_path):
+        with pytest.raises(AlreadyRunning, match="another foreman process"):
+            with run_lock(tmp_path):
+                pass
+    with run_lock(tmp_path):  # released after the first one ends
+        pass

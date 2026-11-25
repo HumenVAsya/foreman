@@ -13,7 +13,7 @@ from tools.foreman.backlog import Backlog, BacklogError, RoadmapPR
 from tools.foreman.config import load_policy
 from tools.foreman.pipeline import Pipeline
 from tools.foreman.risk import EMOJI, score
-from tools.foreman.state import State
+from tools.foreman.state import AlreadyRunning, State, run_lock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -424,6 +424,10 @@ COMMANDS = {
 }
 
 
+# commands that change branches, worktrees or state.json: one at a time per repository
+LOCKED_COMMANDS = {"run", "approve", "reject", "sweep"}
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
@@ -434,8 +438,12 @@ def main(argv: list[str] | None = None) -> int:
               " cd ~/automation", file=sys.stderr)
         return 2
     try:
-        return COMMANDS[args.cmd](_setup(), args)
-    except (BacklogError, gitops.GitError, github.GitHubError, cycles.CycleError) as e:
+        p = _setup()
+        if args.cmd in LOCKED_COMMANDS:
+            with run_lock(p.policy.work_dir):
+                return COMMANDS[args.cmd](p, args)
+        return COMMANDS[args.cmd](p, args)
+    except (BacklogError, gitops.GitError, github.GitHubError, cycles.CycleError, AlreadyRunning) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
 

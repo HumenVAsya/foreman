@@ -184,14 +184,22 @@ def test_baseline_key_depends_on_gate_commands(policy, tmp_path):
 
 
 # ------------------------------------------------------------------ auto-merge
-def test_sensitive_never_auto_merged(policy, backlog, tmp_path):
+def test_sensitive_auto_merge_follows_the_policy_switch(policy, backlog, tmp_path):
     from tools.foreman.pipeline import Pipeline
     from tools.foreman.state import State
 
-    pipe = Pipeline(policy, backlog, State(tmp_path / "s.json"))
+    strict = replace(policy, merge={**policy.merge, "auto_merge_sensitive": False})
+    pipe = Pipeline(strict, backlog, State(tmp_path / "s.json"))
     assert pipe._can_local_auto_merge(RiskResult(3, "yellow", []), OK, "yellow", sensitive=False)
     assert not pipe._can_local_auto_merge(RiskResult(3, "yellow", []), OK, "yellow", sensitive=True)
     assert not pipe._can_local_auto_merge(RiskResult(1, "green", []), OK, "green", sensitive=True)
+
+    # this repository (decision 0010): sensitive yellow merges when the review approves; red never does
+    assert policy.merge.get("auto_merge_sensitive") is True
+    pipe = Pipeline(policy, backlog, State(tmp_path / "s2.json"))
+    assert pipe._can_local_auto_merge(RiskResult(3, "yellow", []), OK, "yellow", sensitive=True)
+    assert not pipe._can_local_auto_merge(RiskResult(5, "red", []), OK, "yellow", sensitive=True)
+    assert not pipe._can_local_auto_merge(RiskResult(3, "yellow", []), None, "yellow", sensitive=True)
 
 
 # ------------------------------------------------------------------ git integration
