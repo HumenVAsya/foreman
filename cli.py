@@ -18,6 +18,22 @@ from tools.foreman.state import State
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
+def production_checkout(root: Path) -> str | None:
+    """Why `root` is the production checkout (docs/DEPLOY.md), or None.
+
+    foreman must never run there: production keeps an old local `main`, so foreman would redo merged PRs
+    and `approve` would merge into the checkout that runs the queue (happened on 2026-11-25 with PR-23).
+    """
+    if (root / ".prod").exists():
+        return "the .prod marker exists"
+    env = root / ".env"
+    if env.exists():
+        for line in env.read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.strip() == "DEPLOY_ROLE=production":
+                return ".env has DEPLOY_ROLE=production"
+    return None
+
+
 def _setup() -> Pipeline:
     policy = load_policy(REPO_ROOT)
     backlog = Backlog.load(policy.roadmap_yaml)
@@ -412,6 +428,11 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
+    why = production_checkout(REPO_ROOT)
+    if why:
+        print(f"error: {REPO_ROOT} is the production checkout ({why}). foreman runs only in the development repo:"
+              " cd ~/automation", file=sys.stderr)
+        return 2
     try:
         return COMMANDS[args.cmd](_setup(), args)
     except (BacklogError, gitops.GitError, github.GitHubError, cycles.CycleError) as e:

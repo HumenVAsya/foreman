@@ -289,3 +289,25 @@ def test_repository_config_is_valid(policy):
     cfg = drift.load_config(policy)
     assert cfg.manual_since and cfg.code_paths and "DEPLOY_ROLE" in cfg.expect_env
     assert all(a.reason for a in cfg.accepted)
+
+
+def test_foreman_run_in_production_is_red(project):
+    dev, prod = project
+    (prod / ".foreman" / "worktrees").mkdir(parents=True)
+    _git(prod, "branch", "foreman/pr-23-x")
+    f = next(f for f in _run(dev).findings if f.id == "prod:foreman-run")
+    assert f.severity == "red" and "foreman/pr-23-x" in f.detail
+
+
+def test_cli_refuses_to_run_in_the_production_checkout(tmp_path, monkeypatch, capsys):
+    from tools.foreman import cli
+
+    assert cli.production_checkout(tmp_path) is None
+    (tmp_path / ".env").write_text("APP_ENV=development\nDEPLOY_ROLE=production\n")
+    assert "DEPLOY_ROLE" in cli.production_checkout(tmp_path)
+    monkeypatch.setattr(cli, "REPO_ROOT", tmp_path)
+    assert cli.main(["status"]) == 2
+    assert "production checkout" in capsys.readouterr().err
+    (tmp_path / ".env").unlink()
+    (tmp_path / ".prod").write_text("")
+    assert ".prod" in cli.production_checkout(tmp_path)

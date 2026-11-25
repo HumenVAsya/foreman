@@ -199,6 +199,12 @@ def check_prod(ctx: Context) -> list[Finding]:
         out.append(Finding("prod:untagged", "red", "prod", f"production HEAD {head[:7]} is not on a release tag",
                            action="deploy a release: scripts/deploy.sh <rel-tag>"))
     # --no-optional-locks: plain `git status` may rewrite the index of the production checkout
+    leftovers = [b.strip("*+ ") for b in _git(cfg.prod_path, "branch", "--list", "foreman/*").splitlines()]
+    if (cfg.prod_path / ".foreman").exists() or leftovers:
+        out.append(Finding("prod:foreman-run", "red", "prod", "foreman was run in the production checkout",
+                           detail=", ".join(leftovers) or ".foreman/",
+                           action="remove .foreman/, its worktrees and foreman/* branches there; run foreman only in "
+                                  "the development repo"))
     dirty = _git(cfg.prod_path, "--no-optional-locks", "status", "--porcelain", "-uno").splitlines()
     if dirty:
         # gitops.git strips the output, so the first line may have lost its leading status column
