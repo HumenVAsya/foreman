@@ -281,26 +281,43 @@ class Pipeline:
         from tools.foreman.diffstat import _match
 
         s = self.policy.reviewer
-        diff_text = agents.shape_review_diff(gitops.diff_text(wt, base_sha), self.policy)
+        parts, dropped = agents.review_chunks(gitops.diff_text(wt, base_sha), self.policy)
         # tests are already in the diff in full; spend the context budget on production code
         skip = lambda p: _match(p, self.policy.forbidden_paths + self.policy.test_paths)  # noqa: E731
         context = agents.build_review_context(wt, base_sha, s.max_context_chars, skip=skip)
         checks = self.review_checks(pr, findings)
 
-        log.info("[%s] reviewer (model: %s, diff %d chars, context %d chars) …",
-                 pr.id, s.model or "agy default", len(diff_text), len(context))
-        first, usage = agents.run_reviewer(pr, spec, diff_text, self.policy, wt, logs / "reviewer.log",
-                                           context=context, checks=checks)
-        tokens.add("reviewer", usage)
+        size = sum(len(p) for p in parts)
+        log.info("[%s] reviewer (model: %s, diff %d chars%s, context %d chars) …",
+                 pr.id, s.model or "agy default", size,
+                 f" in {len(parts)} parts, each reviewed in full" if len(parts) > 1 else "", len(context))
+
+        def review_all(model: str | None, log_name: str, role: str) -> ReviewVerdict:
+            verdicts = []
+            for i, part in enumerate(parts, 1):
+                if len(parts) > 1:
+                    log.info("[%s] review part %d/%d (%d chars) …", pr.id, i, len(parts), len(part))
+                log_file = logs / (f"{log_name}.log" if len(parts) == 1 else f"{log_name}-part{i}.log")
+                v, usage = agents.run_reviewer(pr, spec, part, self.policy, wt, log_file,
+                                               context=context, checks=checks, model=model)
+                tokens.add(role, usage)
+                verdicts.append(v)
+            merged = verdicts[0] if len(verdicts) == 1 else agents.merge_verdicts(verdicts)
+            if len(verdicts) > 1:
+                merged.reviewers = list(dict.fromkeys(merged.reviewers))
+            if dropped and merged.available:
+                merged.complete = False
+                merged.incomplete_reasons.append(dropped)
+            return merged
+
+        first = review_all(None, "reviewer", "reviewer")
         self._log_review(pr, first)
         verdicts = [first]
 
         why = self.second_opinion_reasons(diff, static, first)
         if why:
             log.info("[%s] second reviewer (model: %s) because: %s", pr.id, s.second_model, ", ".join(why))
-            second, usage = agents.run_reviewer(pr, spec, diff_text, self.policy, wt, logs / "reviewer-second.log",
-                                                context=context, checks=checks, model=s.second_model)
-            tokens.add("reviewer-second", usage)
+            second = review_all(s.second_model, "reviewer-second", "reviewer-second")
             self._log_review(pr, second)
             verdicts.append(second)
         return agents.merge_verdicts(verdicts)
@@ -402,7 +419,12 @@ class Pipeline:
         note: str | None = None,
         auto_approve: str | None = None,
         no_refresh: bool = False,
+        recheck: bool = False,
     ) -> Outcome:
+        """``recheck``: re-run the gates and the review on the existing branch without the implementer, e.g. after
+        a manual commit on the branch (approve refuses a branch that changed after its checks)."""
+        if recheck:
+            revise = True
         merged = self.merged()
         if pr.id in merged:
             return Outcome(pr.id, "merged", message="already merged")
@@ -448,9 +470,17 @@ class Pipeline:
                 return Outcome(pr.id, "failed", message=f"rebase onto {base_sha[:8]} failed: {e}")
             log.info("[%s] pre-check of existing branch …", pr.id)
             regs = self.check(pr, wt, baseline, logs / "precheck", base_sha)
+            if recheck and regs:
+                self.state.update(pr.id, status="failed", reason="gates (recheck)")
+                risk = RiskResult(0, RED, ["recheck: gates fail on the branch"])
+                report = self.write_report(pr, risk, None, None, 0, regs, tokens)
+                return Outcome(pr.id, "failed", risk, f"gates fail on the branch; see {report}")
             prior = self.state.get(pr.id)
-            feedback = self._format_feedback(regs, prior.get("review_concerns", []), note) or None
-            if feedback is None:
+            feedback = None if recheck else (
+                self._format_feedback(regs, prior.get("review_concerns", []), note) or None)
+            if recheck:
+                log.info("[%s] recheck: gates pass, skipping the implementer; review follows", pr.id)
+            elif feedback is None:
                 log.info("[%s] pre-check passes and there is no new feedback: skipping the implementer", pr.id)
         elif note:
             feedback = self._format_feedback([], [], note)
@@ -534,6 +564,8 @@ class Pipeline:
         risk = score(pr, self.policy, diff, review, attempts=attempt, test_findings=findings,
                      secret_findings=secrets)
         gitops.git("commit", "--amend", "-q", "-m", self.commit_message(pr, risk, review.summary), cwd=wt)
+        # approve merges exactly this commit: anything committed on the branch later was not checked (F-08)
+        self.state.update(pr.id, checked_sha=gitops.rev_parse(wt, "HEAD"))
         report = self.write_report(pr, risk, diff, review, attempt, [], tokens)
         self.state.update(pr.id, attempts=attempt, risk=risk.tier, score=risk.score, report=str(report),
                           review_concerns=review.concerns, tokens=tokens.by_role, base=base_sha,
@@ -615,6 +647,15 @@ class Pipeline:
             return Outcome(pr.id, "failed", message=(
                 f"{base} moved since {pr.id} was checked; the combination is untested. Re-check it with:\n"
                 f"  uv run python -m tools.foreman run --pr {pr.id} --revise   (rebases + re-runs all gates)"))
+        # The gates and the review ran on one commit. A commit added to the branch afterwards (by hand) was never
+        # checked; approving it would merge untested code (F-08). PRs checked before F-08 have no checked_sha.
+        checked = self.state.get(pr.id).get("checked_sha")
+        tip = gitops.rev_parse(self.repo, pr.branch)
+        if checked and tip != checked:
+            return Outcome(pr.id, "failed", message=(
+                f"{pr.branch} changed after its checks ({checked[:8]} -> {tip[:8]}); the new commits were not "
+                f"tested or reviewed. Re-check it with:\n"
+                f"  uv run python -m tools.foreman run --pr {pr.id} --recheck   (gates + review, no implementer)"))
         msg = self.work_message(pr)
         wt = self.worktree_path(pr)
         gitops.add_worktree(self.repo, wt, pr.branch, head)

@@ -386,12 +386,53 @@ def build_review_context(worktree: Path, base_sha: str, max_chars: int, skip=lam
     return "\n\n".join(out)
 
 
-def shape_review_diff(diff: str, policy: Policy) -> str:
-    """Spend the reviewer's diff budget on code: fixtures/data are listed, not inlined; huge files are capped."""
+def _split_file_block(block: str, limit: int) -> list[str]:
+    """Split one file's diff into pieces of at most ``limit`` chars, at hunk boundaries when possible.
+
+    Every piece repeats the file header, so each part of a review names the file it shows. Nothing is dropped:
+    a single line longer than the limit (minified code) becomes its own piece and is cut only there.
+    """
+    if len(block) <= limit:
+        return [block]
+    lines = block.splitlines(keepends=True)
+    first_hunk = next((i for i, l in enumerate(lines) if l.startswith("@@")), len(lines))
+    header = "".join(lines[:first_hunk])
+    body = lines[first_hunk:]
+    room = max(limit - len(header) - 200, 1000)
+    pieces: list[list[str]] = []
+    cur: list[str] = []
+    size = 0
+    for line in body:
+        boundary = line.startswith("@@")
+        if cur and (size + len(line) > room or (boundary and size > room * 0.75)):
+            pieces.append(cur)
+            cur, size = [], 0
+        if len(line) > room:
+            line = line[:room] + f"[line cut: {len(line) - room} more chars]\n"
+        cur.append(line)
+        size += len(line)
+    if cur:
+        pieces.append(cur)
+    n = len(pieces)
+    out = []
+    for k, piece in enumerate(pieces, 1):
+        cont = "" if piece[0].startswith("@@") else "@@ (continued) @@\n"
+        out.append(f"{header}# [part {k}/{n} of this file]\n{cont}{''.join(piece)}")
+    return out
+
+
+def review_chunks(diff: str, policy: Policy) -> tuple[list[str], str | None]:
+    """Cut the PR diff into parts a reviewer sees in full: nothing is truncated silently (F-08).
+
+    Fixtures/data files are listed by name instead of inlined. A file larger than ``max_file_diff_chars`` is split
+    into pieces; pieces are packed in order into parts that fit ``max_diff_chars`` together with their header.
+    Returns the parts and, when more than ``max_review_parts`` would be needed, the reason the review is
+    incomplete (only the first parts are reviewed).
+    """
     from tools.foreman.diffstat import _match
 
     s = policy.reviewer
-    kept, omitted = [], []
+    blocks, omitted, files = [], [], []
     for block in re.split(r"(?m)^(?=diff --git )", diff):
         if not block.strip():
             continue
@@ -403,15 +444,52 @@ def shape_review_diff(diff: str, policy: Policy) -> str:
         if s.summarize_paths and _match(path, s.summarize_paths):
             omitted.append(f"- {path} (+{added} -{removed})")
             continue
-        if s.max_file_diff_chars and len(block) > s.max_file_diff_chars:
-            block = (block[: s.max_file_diff_chars]
-                     + f"\n[this file's diff capped: {len(block) - s.max_file_diff_chars} more chars not shown]\n")
-        kept.append(block)
-    out = "".join(kept)
+        files.append(f"- {path} (+{added} -{removed})")
+        blocks.append(block)
+
+    omitted_note = ""
     if omitted:
-        out += ("\n# Content omitted on purpose (fixtures/data files, reviewed by a human; secrets are scanned "
-                "mechanically). Files:\n" + "\n".join(omitted) + "\n")
-    return out
+        omitted_note = ("\n# Content omitted on purpose (fixtures/data files, reviewed by a human; secrets are "
+                        "scanned mechanically). Files:\n" + "\n".join(omitted) + "\n")
+    shown_files = files if len(files) <= 60 else files[:60] + [f"- … and {len(files) - 60} more files"]
+    file_list = "\n".join(shown_files)
+
+    def part_header(i: int, n: int) -> str:
+        return (f"# REVIEW PART {i} OF {n}. The diff of this PR is too large for one review, so it is reviewed in "
+                f"{n} parts with the same spec; each part is shown IN FULL. Review this part completely. If a "
+                f"concern depends on code in another part, still report it and name that file. Files in the whole "
+                f"PR:\n{file_list}\n\n")
+
+    whole = "".join(blocks) + omitted_note
+    if len(whole) <= s.max_diff_chars and all(
+            not s.max_file_diff_chars or len(b) <= s.max_file_diff_chars for b in blocks):
+        return [whole], None
+
+    # room left for diff text in one part: the header (with a 3-digit part count) and the omitted list go first
+    budget = s.max_diff_chars - len(part_header(999, 999)) - len(omitted_note) - 200
+    budget = max(budget, 2000)
+    per_file = min(s.max_file_diff_chars or budget, budget)
+    pieces = [piece for b in blocks for piece in _split_file_block(b, per_file)]
+
+    parts: list[str] = []
+    cur = ""
+    for piece in pieces:
+        if cur and len(cur) + len(piece) > budget:
+            parts.append(cur)
+            cur = ""
+        cur += piece
+    if cur or not parts:
+        parts.append(cur)
+
+    limit = max(s.max_review_parts, 1)
+    incomplete = None
+    if len(parts) > limit:
+        incomplete = (f"diff needs {len(parts)} review parts, only {limit} reviewed (max_review_parts): "
+                      f"the PR is too large to review in full")
+        parts = parts[:limit]
+    n = len(parts)
+    return [part_header(i, n) + part + (omitted_note if i == 1 else "") for i, part in enumerate(parts, 1)], \
+        incomplete
 
 
 def build_reviewer_prompt(

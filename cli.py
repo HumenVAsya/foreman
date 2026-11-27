@@ -116,7 +116,7 @@ def cmd_run(p: Pipeline, args) -> int:
         print(f"\n=== {pr.id}: {pr.title} ===")
         out = p.run(pr, push=args.push, dry_run=args.dry_run, force=args.force,
                     revise=args.revise, note=args.note, auto_approve=args.auto_approve,
-                    no_refresh=args.no_refresh)
+                    no_refresh=args.no_refresh, recheck=args.recheck)
         risk = out.risk.label() if out.risk else ""
         print(f"\n→ {out.status} {risk}")
         if out.risk and out.status not in ("planned",):
@@ -389,6 +389,9 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--revise", action="store_true",
                    help="improve the existing PR branch using failing checks + reviewer concerns")
     r.add_argument("--note", help="extra instructions for the implementer (highest priority)")
+    r.add_argument("--recheck", action="store_true",
+                   help="re-run gates + review on the existing branch without the implementer "
+                        "(after a manual commit on the branch)")
     r.add_argument("--no-refresh", action="store_true",
                    help="skip the spec refresh: give the implementer the spec exactly as written")
     a = sub.add_parser("approve", help="local mode: squash-merge the PR branch into base")

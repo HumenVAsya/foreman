@@ -36,6 +36,9 @@ class AgentSettings:
     # reviewer only: listed by name instead of inlined (fixtures, data); and a per-file cap for huge diffs
     summarize_paths: tuple[str, ...] = ()
     max_file_diff_chars: int = 15000
+    # reviewer only: a diff larger than max_diff_chars is reviewed in parts (each part in full, verdicts merged);
+    # beyond this many parts the rest is not reviewed and the review is incomplete (F-08)
+    max_review_parts: int = 6
 
 
 @dataclass(frozen=True)

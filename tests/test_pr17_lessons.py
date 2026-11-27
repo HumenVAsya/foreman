@@ -122,12 +122,15 @@ def test_gitignore_is_human_only(policy):
 
 
 # ------------------------------------------------------------------ reviewer diff
-def test_review_diff_lists_fixtures_and_caps_huge_files(policy):
+def test_review_diff_lists_fixtures_and_splits_huge_files(policy):
+    """Since F-08 a huge file is split into parts that are all reviewed, not capped."""
     pol = replace(policy, reviewer=replace(policy.reviewer, max_file_diff_chars=500))
     diff = (_diff("tests/golden/test_stages.py", "def test_x():", "    assert run() == expected")
             + _diff("tests/fixtures/landings/vsl/input/index.html", *["<p>x</p>"] * 2000)
             + _diff("app/big.py", *[f"x{i} = {i}" for i in range(500)]))
-    shaped = agents.shape_review_diff(diff, pol)
-    assert "def test_x" in shaped
-    assert "<p>x</p>" not in shaped and "tests/fixtures/landings/vsl/input/index.html (+2000 -0)" in shaped
-    assert "this file's diff capped" in shaped and len(shaped) < 2500
+    parts, incomplete = agents.review_chunks(diff, pol)
+    shown = "".join(parts)
+    assert incomplete is None
+    assert "def test_x" in shown
+    assert "<p>x</p>" not in shown and "tests/fixtures/landings/vsl/input/index.html (+2000 -0)" in shown
+    assert "capped" not in shown and all(f"x{i} = {i}" in shown for i in range(500))
