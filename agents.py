@@ -395,7 +395,12 @@ def _split_file_block(block: str, limit: int) -> list[str]:
     if len(block) <= limit:
         return [block]
     lines = block.splitlines(keepends=True)
-    first_hunk = next((i for i, l in enumerate(lines) if l.startswith("@@")), len(lines))
+    # The header ends before the first hunk; without a hunk header ("@@") it ends after the "+++" line (or the
+    # "diff --git" line), so the content is never mistaken for header and dropped.
+    first_hunk = next((i for i, l in enumerate(lines) if l.startswith("@@")), None)
+    if first_hunk is None:
+        plus = next((i for i, l in enumerate(lines[:6]) if l.startswith("+++ ")), None)
+        first_hunk = plus + 1 if plus is not None else 1
     header = "".join(lines[:first_hunk])
     body = lines[first_hunk:]
     room = max(limit - len(header) - 200, 1000)

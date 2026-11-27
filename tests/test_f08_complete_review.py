@@ -48,6 +48,16 @@ def test_large_diff_is_reviewed_in_full_parts_that_fit_the_prompt(policy):
     assert "[part 1/" in shown  # a.py was larger than max_file_diff_chars
 
 
+def test_file_without_hunk_header_is_split_not_dropped(policy):
+    """A diff block without "@@" (hand-made or unusual git output) must keep every line."""
+    block = "diff --git a/app/big.py b/app/big.py\n--- a/app/big.py\n+++ b/app/big.py\n" + "".join(
+        f"+x{i} = {i}\n" for i in range(500))
+    pieces = agents._split_file_block(block, 1500)
+    shown = "".join(pieces)
+    assert len(pieces) > 1 and all(f"+x{i} = {i}\n" in shown for i in range(500))
+    assert all(p.startswith("diff --git a/app/big.py") for p in pieces)
+
+
 def test_too_many_parts_is_an_incomplete_review(policy):
     pol = _small_limits(policy)
     pol = replace(pol, reviewer=replace(pol.reviewer, max_review_parts=1))
