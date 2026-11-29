@@ -381,8 +381,10 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--prs", nargs="+", metavar="PR", help="run an explicit sequence of PRs one by one")
     g.add_argument("--next", action="store_true")
     r.add_argument("--max", type=int, default=1, help="with --next: continue while PRs auto-merge")
-    r.add_argument("--auto-approve", choices=["green", "yellow"], default=None,
-                   help="local mode: auto-merge PRs up to this risk tier if gates pass and reviewer approves")
+    r.add_argument("--auto-approve", choices=["green", "yellow", "reviewed"], default=None,
+                   help="local mode: auto-merge PRs up to this risk tier if gates pass and reviewer approves; "
+                        "'reviewed' = any tier when the review is complete, all reviewers approve without "
+                        "blocker/major and no hard override applies (decision 0014)")
     r.add_argument("--push", action="store_true", help="GitHub mode: push + open PR")
     r.add_argument("--dry-run", action="store_true")
     r.add_argument("--force", action="store_true", help="ignore dependencies / in-flight check")

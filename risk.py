@@ -63,6 +63,8 @@ class RiskResult:
     score: int
     tier: str
     reasons: list[str]
+    # Reasons that always need the owner, whatever the reviewers say (decision 0014). Points alone never land here.
+    hard: list[str] = field(default_factory=list)
 
     def label(self) -> str:
         return f"{EMOJI[self.tier]} {self.tier} ({self.score})"
@@ -163,6 +165,8 @@ def score(
         overrides.append("possible secret or personal data added")
     if pr.manual_only:
         overrides.append("manual_only")
+    if pr.change_type in ("enforce", "breaking_config"):
+        overrides.append(f"change_type={pr.change_type} (switches behaviour or configuration in production)")
     max_lines = int(policy.risk.get("max_changed_lines", 1500))
     if diff is not None and diff.weighted_lines > max_lines:
         overrides.append(f"diff > {max_lines} weighted lines")
@@ -172,4 +176,4 @@ def score(
         tier = RED
     reasons += [f"tests: {f}" for f in test_findings or []]
     reasons += [f"secrets: {f}" for f in secret_findings or []]
-    return RiskResult(pts, tier, reasons)
+    return RiskResult(pts, tier, reasons, hard=overrides)

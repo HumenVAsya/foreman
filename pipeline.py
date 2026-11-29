@@ -557,7 +557,8 @@ class Pipeline:
             log.warning("[%s] ⚠ secrets: %s", pr.id, f)
 
         # 5. independent review (+ second opinion on risky PRs)
-        review = self.review(pr, spec, wt, base_sha, diff, static, logs, tokens,
+        # second-opinion triggers ("static_red") see the score before review, golden/size/sensitive included
+        review = self.review(pr, spec, wt, base_sha, diff, prelim, logs, tokens,
                              findings + [f"possible secret: {x}" for x in secrets])
 
         # 6. final score; amend commit with the final risk trailer
@@ -584,6 +585,15 @@ class Pipeline:
             return False
         if sensitive and not self.policy.merge.get("auto_merge_sensitive", False):
             return False
+        if auto_approve == "reviewed":
+            # Decision 0014: any tier merges when the review is complete, every reviewer approved without a
+            # blocker/major concern, and nothing in risk.hard needs the owner. A red PR also needs a second
+            # reviewer (it gets one: second_opinion_reasons sees the pre-review score).
+            if risk.tier == BLOCKED or risk.hard or review.serious:
+                return False
+            if risk.tier == RED and len(set(review.reviewers)) < 2:
+                return False
+            return True
         if auto_approve == YELLOW:
             return risk.tier in (GREEN, YELLOW)
         if auto_approve == GREEN or self.policy.merge.get("local_auto_merge", False):
