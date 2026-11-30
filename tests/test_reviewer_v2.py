@@ -188,6 +188,13 @@ def test_second_opinion_triggers(policy, backlog, tmp_path):
     from tools.foreman.pipeline import Pipeline
     from tools.foreman.state import State
 
+    import dataclasses
+
+    # The triggers are tested independently of the project config (foreman.yaml may switch the second reviewer off).
+    reviewer = dataclasses.replace(
+        policy.reviewer, model="first-model", second_model="second-model",
+        second_when=("sensitive", "static_red", "truncated", "disagreement"))
+    policy = dataclasses.replace(policy, reviewer=reviewer)
     pipe = Pipeline(policy, backlog, State(tmp_path / "s.json"))
     ok = ReviewVerdict(True)
     green = RiskResult(1, "green", [])
@@ -199,6 +206,18 @@ def test_second_opinion_triggers(policy, backlog, tmp_path):
     assert pipe.second_opinion_reasons(plain, green, ReviewVerdict(True, complete=False))
     assert pipe.second_opinion_reasons(plain, green, ReviewVerdict(False, available=False))
     assert pipe.second_opinion_reasons(plain, green, ReviewVerdict(True, inconsistent=True))
+
+
+def test_no_second_opinion_without_second_model(policy, backlog, tmp_path):
+    import dataclasses
+
+    from tools.foreman.pipeline import Pipeline
+    from tools.foreman.state import State
+
+    policy = dataclasses.replace(policy, reviewer=dataclasses.replace(policy.reviewer, second_model=None))
+    pipe = Pipeline(policy, backlog, State(tmp_path / "s.json"))
+    sens = analyze([FileChange("app/services/scraper.py", 5, 0)], policy)
+    assert pipe.second_opinion_reasons(sens, RiskResult(5, RED, []), ReviewVerdict(False, available=False)) == []
 
 
 def test_run_reviewer_uses_model_override_and_flags_truncation(policy, backlog, tmp_path, monkeypatch):
