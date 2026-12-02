@@ -26,8 +26,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from tools.foreman.config import Policy
-from tools.foreman.diffstat import _match
+from foreman.config import Policy
+from foreman.diffstat import _match
 
 
 @dataclass(frozen=True)
@@ -131,7 +131,7 @@ def prompt_section(policy: Policy) -> str:
         *[f"- `{d}`" for d in docs],
         "Update them when you add a module or file, add or change a configuration/environment variable "
         "(add it to the sample env file with its default and a one-line comment), change a public function, "
-        "an output file or a ticket/state transition, or change how to run something.",
+        "an output file or a state/status transition, or change how to run something.",
     ]
     rs = rules(policy)
     if rs:

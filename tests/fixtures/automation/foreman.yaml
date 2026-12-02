@@ -1,0 +1,208 @@
+# foreman project config: WHAT this repository's roadmap is and HOW strictly foreman delivers it.
+# The engine lives in tools/foreman/ and is project-agnostic; everything specific to this repo is here.
+# See docs/AUTOMATION.md, sections 5-8. The implementer agent is NOT allowed to modify this file (forbidden path).
+
+base_branch: main
+roadmap_yaml: docs/roadmap.yaml
+roadmap_md: docs/TECH_DEBT_ROADMAP.md
+work_dir: .foreman             # git-ignored: worktrees, state.json, reports, baselines
+soak_from: release             # soak_days count from the first release tag (scripts/release.sh) that shipped the
+release_tag_pattern: "rel-*"   # dependencies, not from the local merge: shadow logs exist only once code runs in prod
+
+docs:                          # generated documentation, see tools/foreman/docs_status.py
+  status:                       # blocks between <!-- foreman:status:<block>:begin/end --> markers
+    - file: docs/TECH_DEBT_ROADMAP.md
+      block: prs                # one row per roadmap PR
+    - file: docs/TECH_DEBT.md
+      block: issues             # one row per audit item (codes found by issue_pattern)
+  issue_pattern: '^\|\s*\*\*([A-Z]+\d+)\*\*\s*\|'
+  changes_dir: docs/changes     # docs/changes/PR-XX.md written at merge time
+  living:                       # the implementer keeps these true in the SAME PR (allowed even if forbidden_paths match)
+    - docs/ARCHITECTURE.md
+    - docs/DEPLOY.md
+    - README.md
+    - .env.sample
+  rules:                        # checked after every implementer attempt; a violation is a failing check (docs_rules.py)
+    - name: new-setting
+      paths: [app/core/config.py]
+      added_line: '^\s{4}[a-z_][a-z0-9_]*\s*:\s*[^=]+='   # new pydantic-settings field with a default
+      require: [.env.sample]
+      message: every setting is listed in .env.sample with its default and a one-line comment
+    - name: new-env-read
+      paths: ["app/*", run_ticket.py]
+      added_line: 'os\.(?:environ\.get|getenv)\(\s*["''][A-Z][A-Z0-9_]+'
+      require: [.env.sample]
+      message: environment variables read directly must be listed in .env.sample too
+    - name: new-module
+      paths: ["app/*"]
+      new_files: true
+      exclude: ["*/__init__.py", "*.pyc"]
+      require: [docs/ARCHITECTURE.md]
+      message: add the module to the module table (and a diagram if the flow changed)
+    - name: new-script
+      paths: ["scripts/*"]
+      new_files: true
+      require: [docs/ARCHITECTURE.md, docs/DEPLOY.md, README.md]
+      message: list the new entry point and how to run it
+
+
+drift:                          # `foreman drift`: desired vs actual state, read-only (docs/foreman/F-01-drift.md)
+  prod_path: ../automation-prod # production checkout (docs/DEPLOY.md); missing -> production checks are skipped
+  code_paths: [app/, scripts/, run_ticket.py, run_queue.sh, Dockerfile, docker-compose.yml, pyproject.toml, uv.lock,
+               alembic/, alembic.ini]
+  manual_since: "5999239"        # older commits without a foreman trailer are known history (see the F-01 spec)
+  env_docs: [.env.sample, docs/DEPLOY.md]   # a production .env key must be described in one of these
+  expect_env:                   # the ONLY production .env values drift reads; never list secrets here
+    DEPLOY_ROLE: production
+  undeployed_days: 3            # a merged PR waiting longer than this for production is reported
+  accepted: []                  # findings you decided to live with: {id (fnmatch ok), reason, until (optional)}
+
+risk:
+  static:
+    tests_only: 0
+    docs: 0
+    safe: 1
+    flag: 2
+    shadow: 2
+    architecture: 3
+    enforce: 5
+    breaking_config: 5
+  high_impact_threshold: 4      # impact >= this adds high_impact_points
+  high_impact_points: 1
+  dynamic:
+    sensitive_paths: 2          # any sensitive path touched
+    per_lines: 300              # +1 point per this many changed lines
+    no_tests: 2                 # no test file added/changed
+    reviewer_concerns: 2        # reviewer rejected, was unavailable, or listed blocker/major concerns
+    reviewer_minor: 0           # approve with only minor concerns (nits) costs nothing
+    reviewer_incomplete: 2      # diff truncated, or the second reviewer was unavailable
+    retries: 1                  # needed >= 2 implementer attempts
+    golden_changed: 3           # reserved for PR-17 golden tests
+  tiers:
+    green_max: 2                # score <= 2  -> green
+    yellow_max: 4               # score 3..4  -> yellow, >= 5 -> red
+  max_changed_lines: 1500       # hard limit on WEIGHTED lines -> red
+  size_discount:                # new tests/scripts are cheap to review: count them at this factor
+    factor: 0.25
+    paths:
+      - tests/*
+      - "*/tests/*"
+      - scripts/*
+      - "test_*.py"
+
+sensitive_paths:
+  - app/services/scraper.py
+  - app/services/landing_finalizer.py
+  - app/services/script_sanitizer.py
+  - app/services/ai_landing_editor.py
+  - app/services/llm_pipeline.py
+  - app/core/config.py
+  - app/workers/*
+  - Dockerfile
+  - docker-compose.yml
+  - pyproject.toml
+  - run_queue.sh
+
+forbidden_paths:                # touching these blocks the PR
+  - .github/*
+  - docs/roadmap.yaml
+  - docs/TECH_DEBT_ROADMAP.md   # PR specs and their Verification criteria: an agent must not rewrite its own spec
+  - docs/TECH_DEBT.md           # the dated audit (input); its status is tracked elsewhere, not edited by agents
+  - tools/foreman/*             # the engine's own code, prompts and tests: agents must not change their judge
+  - foreman.yaml                # this config (gates, weights, paths)
+  - docs/changes/*              # change notes are written by foreman itself at merge time
+  - .pre-commit-config.yaml
+  - .env
+  - .env.*
+  - storage/*
+  - .foreman/*
+  - .debt_bot/*                 # legacy work dir (debt_bot era)
+
+human_paths:                    # allowed, but always red: they change how tests run or what gets installed
+  - .gitignore                  # can hide files from commits (and from review)
+  - conftest.py                 # any conftest.py, at any depth
+  - pyproject.toml              # pytest options, markers, dependencies
+  - uv.lock
+  - Dockerfile
+  - docker-compose.yml
+  - package.json                # node tools installed on the production Mac (PR-40/41): a deploy step (decision 0014)
+  - package-lock.json
+
+golden_paths:                   # golden expectations (PR-17); rewriting an existing one adds golden_changed points
+  - tests/golden/*expected/*
+  - tests/fixtures/landings/*/expected/*
+
+test_paths:                     # what counts as "tests were added/changed"
+  - tests/*
+  - "*/tests/*"
+  - "test_*.py"
+  - "*_test.py"
+
+gates:
+  - name: compile
+    cmd: "uv run python -m compileall -q app tools"
+    timeout: 300
+  - name: foreman-tests
+    cmd: "uv run pytest -q -p no:cacheprovider tools/foreman/tests"
+    type: pytest
+    timeout: 300
+  - name: unit-tests
+    # Since PR-00 the suite runs without PostgreSQL: DB tests carry the `db` marker.
+    cmd: "uv run pytest -q -p no:cacheprovider -m 'not db'"
+    type: pytest
+    timeout: 600
+  - name: lint
+    # pyflakes (undefined names, unused/redefined), bugbear, blocking calls in async code, syntax errors.
+    # Only NEW violations count (baseline comparison, line numbers ignored). Same ruff version as pre-commit.
+    cmd: "uvx ruff@0.15.12 check --no-cache --exit-zero --output-format json --select F,E9,B,ASYNC app tools tests scripts run_ticket.py"
+    type: lint
+    timeout: 300
+
+baseline:                       # F-09: a failure on the base commit stops runs (after one fresh re-run)
+  allowed_failures:             # "gate" or "gate::test-id pattern"
+    - lint                      # legacy violations (124 on 2026-12-02); only NEW ones count, see gate above
+
+implementer:
+  model: gemini-4-neon-high     # pinned so results do not depend on agy's local default
+  effort: null                  # the "-high" suffix in the model name already sets effort
+  timeout: 1800                 # seconds per attempt
+  max_attempts: 3
+  sandbox: true                 # agy --sandbox (terminal restrictions)
+  skip_permissions: true        # needed for non-interactive edits inside the worktree
+
+spec_refresh:                   # before the implementer: does the spec still match the code? (spec_refresh.py)
+  enabled: true                 # off: the implementer gets the spec exactly as written (also: run --no-refresh)
+  model: gemini-4-hydrogen-high # fast and cheap is enough: it compares text with code, it does not write code (decision 0013)
+  timeout: 600
+  max_context_chars: 40000      # current source of the files/symbols the spec references
+  sandbox: true                 # no tools: everything is in the prompt
+
+reviewer:
+  model: gemini-4-carbon-high   # single reviewer: the strongest one (2026-11-30: a same-vendor second reviewer
+                                # never changed a verdict in PR-36/37/38/42/43); not the implementer's model (decision 0013)
+  timeout: 1500                 # carbon-high needed >15 min on a 59k-char part (PR-38, 2026-11-30)
+  max_diff_chars: 60000         # beyond this the review is "incomplete": +2 and never auto-merged
+  max_context_chars: 40000      # full changed functions + call sites, sent alongside the diff
+  max_file_diff_chars: 15000    # a larger file is split into pieces and reviewed in full (F-08), never cut
+  max_review_parts: 6           # a bigger diff is reviewed in parts, each in full; beyond this the review is incomplete
+  summarize_paths:              # listed by name + size, not inlined: data a model cannot meaningfully review.
+    - tests/fixtures/*          # Also where real-looking e-mails are flagged by the secret scan.
+    - "*.min.js"
+    - "*.min.css"
+    - "*.lock"
+  sandbox: true                 # the reviewer gets no tools; sandbox is an extra guard
+  # Second opinion from a stronger model on risky PRs. Verdicts are merged: any "no" wins.
+  second_model: null            # off until a reviewer from another vendor is available; red PRs then need a human
+  second_when:
+    - sensitive                 # a sensitive path is touched
+    - static_red                # change_type/impact alone already put the PR in red
+    - truncated                 # the first reviewer did not see the whole diff
+    - disagreement              # first reviewer approved but reported blocker/major concerns, or vice versa
+
+merge:
+  local_auto_merge: false       # pilot: never merge into local main without `approve`
+  auto_merge_sensitive: true    # --auto-approve may merge sensitive PRs: they always get the second reviewer,
+                                # and both must approve (decision 0010); red still waits for a human
+  yellow_window_hours: 24
+  hold_label: hold
+  squash: true

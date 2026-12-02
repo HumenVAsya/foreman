@@ -17,9 +17,9 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from tools.foreman import gitops
-from tools.foreman.backlog import Backlog, RoadmapPR
-from tools.foreman.config import Policy
+from foreman import gitops
+from foreman.backlog import Backlog, RoadmapPR
+from foreman.config import Policy
 
 # Shadow PRs log the new behaviour only, until their enforce follow-up (PR-xxb) is merged.
 # Anything else is "off after merge" only when roadmap.yaml says so (`dormant:`), never guessed from change_type.

@@ -7,8 +7,8 @@ import logging
 import re
 from pathlib import Path
 
-from tools.foreman import gitops
-from tools.foreman.proc import fmt_duration
+from foreman import gitops
+from foreman.proc import fmt_duration
 
 log = logging.getLogger("foreman")
 

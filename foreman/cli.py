@@ -1,21 +1,39 @@
-"""Command line interface: `uv run python -m tools.foreman <command>`."""
+"""Command line interface: `foreman <command>`."""
 
 from __future__ import annotations
 
 import argparse
 import logging
+import os
 import re
 import sys
 from pathlib import Path
 
-from tools.foreman import agents, cycles, github, gitops
-from tools.foreman.backlog import Backlog, BacklogError, RoadmapPR
-from tools.foreman.config import load_policy
-from tools.foreman.pipeline import Pipeline
-from tools.foreman.risk import EMOJI, score
-from tools.foreman.state import AlreadyRunning, State, keep_awake, lock_held, run_lock
+from foreman import agents, cycles, github, gitops
+from foreman.backlog import Backlog, BacklogError, RoadmapPR
+from foreman.config import CONFIG_NAME, load_policy
+from foreman.pipeline import Pipeline
+from foreman.risk import EMOJI, score
+from foreman.state import AlreadyRunning, State, keep_awake, lock_held, run_lock
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+# The project foreman works on. None: found at startup (--repo, FOREMAN_REPO, or the nearest foreman.yaml
+# from the current directory up). Tests may set it directly.
+REPO_ROOT: Path | None = None
+
+
+def find_repo(explicit: str | None = None, start: Path | None = None) -> Path:
+    """The project root: --repo, then $FOREMAN_REPO, then the nearest directory with foreman.yaml from `start` up."""
+    given = explicit or os.environ.get("FOREMAN_REPO")
+    if given:
+        root = Path(given).expanduser().resolve()
+        if not (root / CONFIG_NAME).exists():
+            raise FileNotFoundError(f"{root}: no {CONFIG_NAME} (not a foreman project)")
+        return root
+    cur = (start or Path.cwd()).resolve()
+    for d in (cur, *cur.parents):
+        if (d / CONFIG_NAME).exists():
+            return d
+    raise FileNotFoundError(f"no {CONFIG_NAME} in {cur} or its parents: cd into a project or pass --repo PATH")
 
 
 def production_checkout(root: Path) -> str | None:
@@ -34,14 +52,14 @@ def production_checkout(root: Path) -> str | None:
     return None
 
 
-def _setup() -> Pipeline:
-    policy = load_policy(REPO_ROOT)
+def _setup(repo: Path) -> Pipeline:
+    policy = load_policy(repo)
     backlog = Backlog.load(policy.roadmap_yaml)
     return Pipeline(policy, backlog, State(policy.state_file))
 
 
 def cmd_status(p: Pipeline, args) -> int:
-    from tools.foreman import drift
+    from foreman import drift
 
     merged = p.merged()
     released = p.released()
@@ -299,7 +317,7 @@ def cmd_stats(p: Pipeline, args) -> int:
 
 def cmd_docs(p: Pipeline, args) -> int:
     """Regenerate the status blocks in docs/ from the PR trailers on a ref."""
-    from tools.foreman import docs_status
+    from foreman import docs_status
 
     if not docs_status.blocks(p.policy):
         print("no status blocks configured (foreman.yaml docs.status)")
@@ -308,7 +326,7 @@ def cmd_docs(p: Pipeline, args) -> int:
     names = ", ".join(str(f.relative_to(p.repo)) for f in stale)
     if args.check:
         if stale:
-            print(f"out of date: {names}\nrun: uv run python -m tools.foreman docs")
+            print(f"out of date: {names}\nrun: foreman docs")
             return 1
         print("docs status is up to date")
         return 0
@@ -317,8 +335,8 @@ def cmd_docs(p: Pipeline, args) -> int:
 
 
 def cmd_drift(p: Pipeline, args) -> int:
-    """Desired vs actual state (docs/foreman/F-01-drift.md). Read-only; exit 1 on unaccepted red findings."""
-    from tools.foreman import drift
+    """Desired vs actual state (docs/features/F-01-drift.md). Read-only; exit 1 on unaccepted red findings."""
+    from foreman import drift
 
     try:
         report = drift.run(p.policy, p.backlog)
@@ -330,8 +348,8 @@ def cmd_drift(p: Pipeline, args) -> int:
 
 
 def cmd_cycle(p: Pipeline, args) -> int:
-    """Improvement cycles (docs/foreman/F-04-cycles.md)."""
-    from tools.foreman import drift
+    """Improvement cycles (docs/features/F-04-cycles.md)."""
+    from foreman import drift
 
     today = cycles.local_today()
     try:
@@ -373,6 +391,7 @@ def cmd_cycle(p: Pipeline, args) -> int:
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="foreman", description="foreman: risk-gated delivery of roadmap PRs by agents.")
     ap.add_argument("-v", "--verbose", action="store_true")
+    ap.add_argument("--repo", help="project root (default: $FOREMAN_REPO or the nearest foreman.yaml upwards)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("status", help="show all PRs")
     sub.add_parser("next", help="show the next ready PR")
@@ -442,13 +461,18 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
-    why = production_checkout(REPO_ROOT)
+    try:
+        repo = REPO_ROOT or find_repo(args.repo)
+    except FileNotFoundError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    why = production_checkout(repo)
     if why:
-        print(f"error: {REPO_ROOT} is the production checkout ({why}). foreman runs only in the development repo:"
-              " cd ~/automation", file=sys.stderr)
+        print(f"error: {repo} is the production checkout ({why}). foreman runs only in the development checkout"
+              " of a project.", file=sys.stderr)
         return 2
     try:
-        p = _setup()
+        p = _setup(repo)
         if args.cmd in LOCKED_COMMANDS:
             with run_lock(p.policy.work_dir), keep_awake(args.cmd in AWAKE_COMMANDS) as awake:
                 if awake:

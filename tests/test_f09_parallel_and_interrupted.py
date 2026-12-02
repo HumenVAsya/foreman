@@ -7,11 +7,11 @@ import sys
 import threading
 import time
 
-from tools.foreman import agents
-from tools.foreman import state as state_mod
-from tools.foreman.risk import Issue, ReviewVerdict
-from tools.foreman.state import State, lock_held, run_lock
-from tools.foreman.tests.test_f09_converging_revise import _pipe, _repo
+from foreman import agents
+from foreman import state as state_mod
+from foreman.risk import Issue, ReviewVerdict
+from foreman.state import State, lock_held, run_lock
+from foreman.tests.test_f09_converging_revise import _pipe, _repo
 
 
 def _big_change(wt):
@@ -26,8 +26,8 @@ def _run_parallel(policy, tmp_path, monkeypatch, parallel):
     live, peak, lock = [0], [0], threading.Lock()
 
     def implementer(pr, spec, policy, wt, log_path, feedback=None, revision=False):
-        from tools.foreman import proc
-        from tools.foreman.progress import AgentStream
+        from foreman import proc
+        from foreman.progress import AgentStream
         _big_change(wt)
         st = AgentStream("implementer", pr.id, wt)
         st.response = "done"
@@ -48,7 +48,7 @@ def _run_parallel(policy, tmp_path, monkeypatch, parallel):
 
     monkeypatch.setattr(agents, "run_implementer", implementer)
     monkeypatch.setattr(agents, "run_reviewer", reviewer)
-    monkeypatch.setattr("tools.foreman.pipeline.Pipeline.spec", lambda self, pr: "spec text")
+    monkeypatch.setattr("foreman.pipeline.Pipeline.spec", lambda self, pr: "spec text")
     out = pipe.run(pipe.backlog.get("PR-20"), force=True, no_refresh=True)
     return pipe, out, peak[0]
 
@@ -86,7 +86,7 @@ def test_lock_held_tells_a_live_run_from_a_dead_one(tmp_path):
 
 
 def test_cli_marks_interrupted_runs_when_it_takes_the_lock(tmp_path, monkeypatch, caplog):
-    from tools.foreman import cli
+    from foreman import cli
 
     st = State(tmp_path / "state.json")
     st.update("PR-7", status="in_progress")

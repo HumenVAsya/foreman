@@ -1,7 +1,7 @@
 import logging
 
-from tools.foreman import proc
-from tools.foreman.progress import AgentStream, pytest_summary
+from foreman import proc
+from foreman.progress import AgentStream, pytest_summary
 
 # Real events captured from `agy --output-format stream-json` (trimmed).
 EVENTS = [

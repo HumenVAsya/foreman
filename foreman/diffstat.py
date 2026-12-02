@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
 
-from tools.foreman.config import Policy
+from foreman.config import Policy
 
 
 @dataclass(frozen=True)

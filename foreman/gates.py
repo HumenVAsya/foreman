@@ -12,9 +12,9 @@ import xml.etree.ElementTree as ET
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from tools.foreman import proc
-from tools.foreman.config import Gate, Policy
-from tools.foreman.progress import pytest_summary
+from foreman import proc
+from foreman.config import Gate, Policy
+from foreman.progress import pytest_summary
 
 log = logging.getLogger("foreman")
 

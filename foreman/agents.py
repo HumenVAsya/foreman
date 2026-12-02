@@ -10,11 +10,11 @@ import shutil
 from dataclasses import replace
 from pathlib import Path
 
-from tools.foreman import proc
-from tools.foreman.backlog import RoadmapPR
-from tools.foreman.config import AgentSettings, Policy
-from tools.foreman.progress import AgentStream
-from tools.foreman.risk import SEVERITIES, Issue, ReviewVerdict
+from foreman import proc
+from foreman.backlog import RoadmapPR
+from foreman.config import AgentSettings, Policy
+from foreman.progress import AgentStream
+from foreman.risk import SEVERITIES, Issue, ReviewVerdict
 
 PROMPTS_DIR = Path(__file__).with_name("prompts")
 _log = logging.getLogger("foreman")
@@ -132,7 +132,7 @@ def build_implementer_prompt(
         gates="\n".join(f"- `{g.cmd}`" for g in policy.gates),
         verify="\n".join(f"- `{c}` (must exit 0)" for c in pr.verify) or "- (none)",
     )
-    from tools.foreman import docs_rules
+    from foreman import docs_rules
 
     docs = docs_rules.prompt_section(policy)
     if docs:
@@ -326,7 +326,7 @@ def changed_functions(source: str, lines: set[int]) -> list[tuple[str, int, int]
 
 def build_review_context(worktree: Path, base_sha: str, max_chars: int, skip=lambda p: False) -> str:
     """Full post-change source of changed functions plus a few call sites of each, within a char budget."""
-    from tools.foreman import gitops
+    from foreman import gitops
 
     try:
         diff_u0 = gitops.git("diff", "-U0", f"{base_sha}..HEAD", "--", "*.py", cwd=worktree)
@@ -434,7 +434,7 @@ def review_chunks(diff: str, policy: Policy) -> tuple[list[str], str | None]:
     Returns the parts and, when more than ``max_review_parts`` would be needed, the reason the review is
     incomplete (only the first parts are reviewed).
     """
-    from tools.foreman.diffstat import _match
+    from foreman.diffstat import _match
 
     s = policy.reviewer
     blocks, omitted, files = [], [], []
@@ -501,7 +501,7 @@ def review_chunks(diff: str, policy: Policy) -> tuple[list[str], str | None]:
 
 def build_reviewer_prompt(
     pr: RoadmapPR, spec: str, diff: str, max_diff_chars: int, context: str = "", checks: str = "",
-    living_docs: str = "", previous: str = "",
+    living_docs: str = "", previous: str = "", project_context: str = "",
 ) -> tuple[str, bool]:
     template = (PROMPTS_DIR / "reviewer.md").read_text(encoding="utf-8")
     truncated = len(diff) > max_diff_chars
@@ -514,6 +514,7 @@ def build_reviewer_prompt(
         pr_id=pr.id, title=pr.title, spec=spec, diff=shown, diff_note=note,
         context=context or "(none)", checks=checks or "(not provided)",
         living_docs=living_docs or "(none configured)", previous=previous,
+        project_context=project_context or "(no project context configured: foreman.yaml context_file)",
     )
     return prompt, truncated
 
@@ -533,10 +534,11 @@ def run_reviewer(
     s = policy.reviewer
     if model:
         s = replace(s, model=model, effort=None)
-    from tools.foreman import docs_rules
+    from foreman import docs_rules
 
     living = ", ".join(f"`{d}`" for d in docs_rules.living(policy))
-    prompt, truncated = build_reviewer_prompt(pr, spec, diff, s.max_diff_chars, context, checks, living, previous)
+    prompt, truncated = build_reviewer_prompt(pr, spec, diff, s.max_diff_chars, context, checks, living, previous,
+                                               project_context=policy.project_context)
     cmd = _base_cmd(s, prompt, "plan", disable_slash=False)
     cmd += ["--json-schema", json.dumps(REVIEW_SCHEMA), "--print-timeout", f"{s.timeout}s"]
     if s.sandbox:
@@ -576,7 +578,7 @@ def run_spec_refresh(
     pr: RoadmapPR, spec: str, context: str, notes: str, policy: Policy, worktree: Path, log_path: Path,
 ):
     """Ask the refresher model whether the spec still matches the code. Never raises: failures are 'unavailable'."""
-    from tools.foreman import spec_refresh
+    from foreman import spec_refresh
 
     s = policy.spec_refresh
     if s is None:

@@ -2,8 +2,8 @@ import subprocess
 import time
 from pathlib import Path
 
-from tools.foreman import gitops, proc
-from tools.foreman.gates import GateResult, junit_failures, normalize_test_id, regressions
+from foreman import gitops, proc
+from foreman.gates import GateResult, junit_failures, normalize_test_id, regressions
 
 
 def test_proc_timeout_kills_process_group(tmp_path):

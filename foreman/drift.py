@@ -1,4 +1,4 @@
-"""Drift: differences between the desired and the actual state of the project (docs/foreman/F-01-drift.md).
+"""Drift: differences between the desired and the actual state of the project (docs/features/F-01-drift.md).
 
 Desired state: roadmap.yaml, release tags, documented settings, accepted exceptions (foreman.yaml drift:).
 Actual state: git history, the production checkout and its .env, foreman's own bookkeeping.
@@ -21,10 +21,10 @@ from typing import Any, Callable
 
 import yaml
 
-from tools.foreman import docs_status, gitops
-from tools.foreman.backlog import Backlog
-from tools.foreman.config import Policy
-from tools.foreman.state import IN_FLIGHT, State
+from foreman import docs_status, gitops
+from foreman.backlog import Backlog
+from foreman.config import Policy
+from foreman.state import IN_FLIGHT, State
 
 SEVERITIES = ("red", "warn", "info")
 ICON = {"red": "🔴", "warn": "🟡", "info": "ℹ️"}
@@ -356,7 +356,7 @@ def check_flags(ctx: Context) -> list[Finding]:
             if pr.manual_only:
                 out.append(Finding(f"soak:ready:{pr.id}", "warn", "flags",
                                    f"{pr.id} is ready: soak passed, waits for you ({pr.title})",
-                                   action=f"uv run python -m tools.foreman run --pr {pr.id}"))
+                                   action=f"foreman run --pr {pr.id}"))
             continue
         out.append(Finding(f"soak:waiting:{pr.id}", "info", "flags", f"{pr.id}: {'; '.join(reasons)}"))
     return out
@@ -391,7 +391,7 @@ def check_docs(ctx: Context) -> list[Finding]:
         if stale:
             names = ", ".join(str(p.relative_to(ctx.repo)) for p in stale)
             out.append(Finding("docs:stale", "red", "docs", "generated status blocks are out of date",
-                               detail=names, action="uv run python -m tools.foreman docs"))
+                               detail=names, action="foreman docs"))
     docs = ctx.repo / "docs"
     changes = docs_status.changes_dir(ctx.policy)
     if docs.is_dir():
@@ -427,7 +427,7 @@ def check_workspace(ctx: Context) -> list[Finding]:
         if pr_id in ctx.merged:
             out.append(Finding(f"ws:stale-state:{pr_id}", "warn", "workspace",
                                f"{pr_id} is '{status}' in state.json but already merged",
-                               action=f"uv run python -m tools.foreman reject {pr_id} (or edit .foreman/state.json)"))
+                               action=f"foreman reject {pr_id} (or edit .foreman/state.json)"))
             continue
         try:
             updated = datetime.fromisoformat(e.get("updated", ""))
@@ -453,8 +453,8 @@ def check_workspace(ctx: Context) -> list[Finding]:
 
 
 def check_cycle(ctx: Context) -> list[Finding]:
-    """The approved cycle (docs/foreman/F-04-cycles.md): overdue, ready to close, invalid plan files."""
-    from tools.foreman import cycles
+    """The approved cycle (docs/features/F-04-cycles.md): overdue, ready to close, invalid plan files."""
+    from foreman import cycles
 
     try:
         all_ = cycles.all_cycles(ctx.policy)
@@ -464,17 +464,17 @@ def check_cycle(ctx: Context) -> list[Finding]:
     if not act:
         if all_:
             return [Finding("cycle:none-approved", "info", "cycle", "no approved cycle: only urgent PRs run",
-                            action="uv run python -m tools.foreman cycle status")]
+                            action="foreman cycle status")]
         return []
     where = deployment_column(ctx.policy, ctx.backlog, ctx.now)
     today = ctx.now.astimezone().date()  # local calendar day, like the cycle deadline
     why = cycles.close_reason(act, where, today)
     if why and act.deadline and today > act.deadline:
         return [Finding(f"cycle:overdue:{act.id}", "warn", "cycle", f"cycle {act.id}: {why}",
-                        action=f"uv run python -m tools.foreman cycle close {act.id}")]
+                        action=f"foreman cycle close {act.id}")]
     if why:
         return [Finding(f"cycle:done:{act.id}", "info", "cycle", f"cycle {act.id}: {why}",
-                        action=f"uv run python -m tools.foreman cycle close {act.id}")]
+                        action=f"foreman cycle close {act.id}")]
     return []
 
 

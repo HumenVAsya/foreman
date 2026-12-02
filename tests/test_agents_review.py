@@ -1,8 +1,8 @@
-from tools.foreman.agents import build_implementer_prompt, parse_review, usage_of
-from tools.foreman.backlog import RoadmapPR
-from tools.foreman.diffstat import FileChange, analyze
-from tools.foreman.gates import GateResult, must_pass
-from tools.foreman.risk import ReviewVerdict, score
+from foreman.agents import build_implementer_prompt, parse_review, usage_of
+from foreman.backlog import RoadmapPR
+from foreman.diffstat import FileChange, analyze
+from foreman.gates import GateResult, must_pass
+from foreman.risk import ReviewVerdict, score
 
 # Real envelope captured from the PR-00 pilot: reviewer tried Bash, got denied, returned nothing.
 DENIED = (
@@ -68,8 +68,8 @@ def test_backlog_verify_loaded(backlog):
 
 
 def test_effort_not_duplicated_for_suffixed_models(monkeypatch):
-    from tools.foreman import agents
-    from tools.foreman.config import AgentSettings
+    from foreman import agents
+    from foreman.config import AgentSettings
     monkeypatch.setattr(agents, "agy_bin", lambda: "agy")
     with_suffix = agents._base_cmd(AgentSettings(model="gemini-4-neon-high", effort="high"), "p", "plan", False)
     plain = agents._base_cmd(AgentSettings(model="some-model", effort="high"), "p", "plan", False)
@@ -78,9 +78,9 @@ def test_effort_not_duplicated_for_suffixed_models(monkeypatch):
 
 
 def test_local_auto_merge_rules(policy, backlog, tmp_path):
-    from tools.foreman.pipeline import Pipeline
-    from tools.foreman.risk import RiskResult
-    from tools.foreman.state import State
+    from foreman.pipeline import Pipeline
+    from foreman.risk import RiskResult
+    from foreman.state import State
 
     pipe = Pipeline(policy, backlog, State(tmp_path / "state.json"))
     ok_rev = ReviewVerdict(approve=True)

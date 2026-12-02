@@ -5,8 +5,8 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from tools.foreman import gitops
-from tools.foreman.backlog import Backlog, RoadmapPR
+from foreman import gitops
+from foreman.backlog import Backlog, RoadmapPR
 
 
 def _git(cwd: Path, *args: str, env=None) -> str:
@@ -69,8 +69,8 @@ def test_policy_counts_soak_from_release(policy):
 
 
 def test_pipeline_released_respects_policy(policy, backlog, tmp_path):
-    from tools.foreman.pipeline import Pipeline
-    from tools.foreman.state import State
+    from foreman.pipeline import Pipeline
+    from foreman.state import State
 
     repo = _repo(tmp_path)
     _commit(repo, "PR-00: x\n\nDebt-PR: PR-00")

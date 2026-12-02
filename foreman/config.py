@@ -69,6 +69,14 @@ class Policy:
     drift: dict[str, Any] = field(default_factory=dict)  # desired vs actual state checks (drift.py)
     # F-09: failures allowed on the base commit ("gate" or "gate::test-id pattern"); any other base failure stops runs
     base_allowed_failures: tuple[str, ...] = ()
+    # project-specific review context (what a correct result means in this project), read into the reviewer prompt
+    context_file: Path | None = None
+
+    @property
+    def project_context(self) -> str:
+        if self.context_file and self.context_file.exists():
+            return self.context_file.read_text(encoding="utf-8").strip()
+        return ""
 
     @property
     def worktrees_dir(self) -> Path:
@@ -124,6 +132,7 @@ def load_policy(repo_root: Path, path: Path | None = None) -> Policy:
         docs=raw.get("docs") or {},
         drift=raw.get("drift") or {},
         base_allowed_failures=tuple((raw.get("baseline") or {}).get("allowed_failures") or ()),
+        context_file=repo_root / raw["context_file"] if raw.get("context_file") else None,
         spec_refresh=_agent(raw["spec_refresh"]) if (raw.get("spec_refresh") or {}).get("enabled", True)
         and raw.get("spec_refresh") else None,
     )

@@ -2,14 +2,14 @@
 
 from dataclasses import replace
 
-from tools.foreman.backlog import RoadmapPR
-from tools.foreman.diffstat import FileChange, analyze
-from tools.foreman.risk import GREEN, RED, YELLOW, Issue, ReviewVerdict, RiskResult, score
+from foreman.backlog import RoadmapPR
+from foreman.diffstat import FileChange, analyze
+from foreman.risk import GREEN, RED, YELLOW, Issue, ReviewVerdict, RiskResult, score
 
 
 def _pipe(policy, backlog, tmp_path):
-    from tools.foreman.pipeline import Pipeline
-    from tools.foreman.state import State
+    from foreman.pipeline import Pipeline
+    from foreman.state import State
 
     pol = replace(policy, work_dir=tmp_path / "wd")
     return Pipeline(pol, backlog, State(tmp_path / "wd" / "state.json"))

@@ -7,11 +7,11 @@ import subprocess
 from dataclasses import replace
 from pathlib import Path
 
-from tools.foreman import agents, proc
-from tools.foreman.backlog import Backlog, RoadmapPR
-from tools.foreman.config import Gate
-from tools.foreman.progress import AgentStream
-from tools.foreman.risk import Issue, ReviewVerdict
+from foreman import agents, proc
+from foreman.backlog import Backlog, RoadmapPR
+from foreman.config import Gate
+from foreman.progress import AgentStream
+from foreman.risk import Issue, ReviewVerdict
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -100,8 +100,8 @@ def _repo(tmp_path: Path) -> Path:
 
 
 def _pipe(policy, repo, tmp_path, **reviewer_kw):
-    from tools.foreman.pipeline import Pipeline
-    from tools.foreman.state import State
+    from foreman.pipeline import Pipeline
+    from foreman.state import State
 
     pol = replace(policy, repo_root=repo, work_dir=tmp_path / "wd", gates=(Gate("ok", "true"),),
                   reviewer=replace(policy.reviewer, second_model=None, **reviewer_kw), docs={}, spec_refresh=None)
@@ -124,7 +124,7 @@ def _agents(monkeypatch, edits: list, verdicts: list):
 
     monkeypatch.setattr(agents, "run_implementer", implementer)
     monkeypatch.setattr(agents, "run_reviewer", reviewer)
-    monkeypatch.setattr("tools.foreman.pipeline.Pipeline.spec", lambda self, pr: "spec text")
+    monkeypatch.setattr("foreman.pipeline.Pipeline.spec", lambda self, pr: "spec text")
     return seen
 
 

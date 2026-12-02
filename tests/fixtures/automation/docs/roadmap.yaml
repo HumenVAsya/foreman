@@ -1,0 +1,453 @@
+# Machine-readable backlog for foreman (tools/foreman, config: foreman.yaml).
+# Human-readable specs live in docs/TECH_DEBT_ROADMAP.md under "## <id>:" headings.
+# Field reference: see docs/AUTOMATION.md, section 3-6.
+#
+# change_type: tests_only | docs | safe | flag | shadow | architecture | enforce | breaking_config
+# manual_only: true  -> always red (human approval), regardless of score
+# soak_days:  minimum days between merge of all dependencies and starting this PR
+# spec:       roadmap section to send to the agent (defaults to the PR id)
+# verify:     PR-specific commands that must exit 0 after the change (no baseline comparison)
+# dormant:    what stays OFF after the merge ("FLAG=default"); the docs then say the fix is not active yet.
+#             Not inferred from change_type: a `flag` PR may ship its behaviour ON (PR-07, PR-15).
+#             Shadow PRs need no dormant: their enforce follow-up (PR-xxb) is detected from depends_on.
+# urgent:     interrupt lane (prod broken, security, data loss): may run outside the approved cycle.
+#             Cycles: docs/foreman/F-04-cycles.md.
+
+prs:
+  # ---------------- Stage 0 ----------------
+  - id: PR-00
+    title: Tests without PostgreSQL + landing regression checklist
+    closes: [M10]
+    impact: 3
+    effort: 1
+    change_type: tests_only
+    verify:
+      - "uv run pytest -q -p no:cacheprovider -m 'not db' --collect-only"
+      - "uv run python scripts/check_landing.py --help"
+      - "uv run python scripts/snapshot_ticket.py --help"
+      - "uv run python scripts/diff_snapshot.py --help"
+
+  # ---------------- Stage 1: Quick Wins ----------------
+  - id: PR-01
+    title: Fix truncated-LLM-output guard (warn mode)
+    closes: [R15]
+    impact: 4
+    effort: 1
+    change_type: shadow
+    depends_on: [PR-00]
+  - id: PR-01b
+    title: Switch truncation guard default to enforce
+    closes: [R15]
+    impact: 4
+    effort: 1
+    change_type: enforce
+    depends_on: [PR-01]
+    soak_days: 7
+    manual_only: true
+    spec: PR-01
+  - id: PR-02
+    title: SFTP timeouts
+    closes: [R3]
+    impact: 4
+    effort: 1
+    change_type: safe
+    depends_on: [PR-00]
+  - id: PR-03
+    title: LLM and agy timeouts
+    closes: [R14]
+    impact: 4
+    effort: 1
+    change_type: safe
+    depends_on: [PR-00]
+  - id: PR-04
+    title: Shared subprocess helper + timeouts for wget/ffmpeg/archivers
+    closes: [R1]
+    impact: 5
+    effort: 2
+    change_type: safe
+    depends_on: [PR-00]
+  - id: PR-05
+    title: Fix /health endpoint (missing await)
+    closes: [R8]
+    impact: 3
+    effort: 1
+    change_type: safe
+    depends_on: [PR-00]
+  - id: PR-06
+    title: Tracker task lifecycle
+    closes: [R7]
+    impact: 3
+    effort: 1
+    change_type: safe
+    depends_on: [PR-00]
+  - id: PR-07
+    title: Single tracker + queue deduplication
+    closes: [R6]
+    impact: 4
+    effort: 2
+    change_type: flag
+    depends_on: [PR-06]
+  - id: PR-08
+    title: Board unavailable is not board empty
+    closes: [R17]
+    impact: 3
+    effort: 1
+    change_type: safe
+    depends_on: [PR-00]
+  - id: PR-09
+    title: Honest ticket status (shadow mode)
+    closes: [R4]
+    impact: 5
+    effort: 2
+    change_type: shadow
+    depends_on: [PR-00]
+  - id: PR-09b
+    title: Enable strict ticket status
+    closes: [R4]
+    impact: 5
+    effort: 1
+    change_type: enforce
+    depends_on: [PR-09]
+    soak_days: 7
+    manual_only: true
+    spec: PR-09
+  - id: PR-10
+    title: Retries instead of permanent failed set (flag off)
+    closes: [R5]
+    impact: 4
+    effort: 2
+    change_type: flag
+    dormant: "TICKET_RETRY_ENABLED=false"
+    depends_on: [PR-09]
+  - id: PR-11
+    title: Absolute storage path
+    closes: [R16]
+    impact: 2
+    effort: 1
+    change_type: safe
+    depends_on: [PR-00]
+
+  # ---------------- Stage 2: Security & environment ----------------
+  - id: PR-12
+    title: Secrets out of code + rotation
+    closes: [M1, M3]
+    impact: 5
+    effort: 2
+    change_type: breaking_config
+    depends_on: [PR-01, PR-02, PR-03, PR-04, PR-05, PR-06, PR-07, PR-08, PR-09, PR-10, PR-11]
+    manual_only: true
+  - id: PR-13
+    title: Server registry in config + exact mode detection (shadow)
+    closes: [M2]
+    impact: 4
+    effort: 3
+    change_type: shadow
+    depends_on: [PR-12]
+  - id: PR-13b
+    title: Switch to exact mode detection
+    closes: [M2]
+    impact: 4
+    effort: 1
+    change_type: enforce
+    depends_on: [PR-13]
+    soak_days: 7
+    manual_only: true
+    spec: PR-13
+  - id: PR-14
+    title: Docker = Mac (tools, self-check, dependencies)
+    closes: [M9]
+    impact: 4
+    effort: 2
+    change_type: breaking_config
+    depends_on: [PR-04]
+    manual_only: true
+  - id: PR-15
+    title: TLS certificate verification
+    closes: [R10]
+    impact: 3
+    effort: 1
+    change_type: flag
+    depends_on: [PR-00]
+  - id: PR-16
+    title: Full backup for the AI agent
+    closes: [R13]
+    impact: 4
+    effort: 3
+    change_type: safe
+    depends_on: [PR-33]   # reuses PR-33's snapshot/diff (decision 0007)
+
+  # ---------------- Stage 3: Processing reliability ----------------
+  - id: PR-17
+    title: Golden tests for landing stages
+    closes: [M10]
+    impact: 3
+    effort: 3
+    change_type: tests_only
+    depends_on: [PR-00]
+    verify:
+      - "uv run pytest -q -p no:cacheprovider tests/golden"
+      - "uv run pytest -q -p no:cacheprovider tests/golden --collect-only | grep -q 'test'"
+  - id: PR-18
+    title: PHP-safe HTML editing
+    closes: [R18]
+    impact: 4
+    effort: 3
+    change_type: safe
+    depends_on: [PR-17]
+  - id: PR-19
+    title: Atomic processing in a staging directory
+    closes: [R12]
+    impact: 4
+    effort: 3
+    change_type: flag
+    dormant: "ATOMIC_LANDING_PROCESSING=false"
+    depends_on: [PR-17]
+  - id: PR-20
+    title: Remove the video compression race
+    closes: [R11]
+    impact: 4
+    effort: 3
+    change_type: safe
+    depends_on: [PR-17]
+  - id: PR-21
+    title: Stream downloads to disk
+    closes: [R9]
+    impact: 3
+    effort: 2
+    change_type: safe
+    depends_on: [PR-00]
+  - id: PR-22
+    title: Move blocking code off the event loop
+    closes: [R2]
+    impact: 3
+    effort: 2
+    change_type: safe
+    depends_on: [PR-04]
+  - id: PR-23
+    title: Unified logging with ticket ID
+    closes: [M6]
+    impact: 2
+    effort: 1
+    change_type: safe
+    depends_on: [PR-00]
+
+  # ---------------- Stage 4: Architecture ----------------
+  - id: PR-24
+    title: LandingContext + single main-file finder
+    closes: [M4, M5]
+    impact: 3
+    effort: 3
+    change_type: architecture
+    depends_on: [PR-17]
+  - id: PR-25
+    title: Business rules into policy module
+    closes: [A2]
+    impact: 4
+    effort: 3
+    change_type: architecture
+    depends_on: [PR-24]
+  - id: PR-26
+    title: Step pipeline per landing
+    closes: [A1, A7]
+    impact: 5
+    effort: 4
+    change_type: architecture
+    depends_on: [PR-25]
+    manual_only: true
+  - id: PR-27
+    title: Ticket-level steps, thin scraper
+    closes: [A1, A3, A10]
+    impact: 4
+    effort: 3
+    change_type: architecture
+    depends_on: [PR-26]
+    manual_only: true
+  - id: PR-28
+    title: Dead code, private reach-ins, stale test
+    closes: [A6, A9]
+    impact: 3
+    effort: 2
+    change_type: safe
+    depends_on: [PR-27]
+  - id: PR-29
+    title: Single agy wrapper; legacy fixer decision
+    closes: [A8]
+    impact: 3
+    effort: 3
+    change_type: architecture
+    depends_on: [PR-27]
+  - id: PR-30
+    title: Retention for storage and Redis
+    closes: [M8]
+    impact: 3
+    effort: 2
+    change_type: flag
+    dormant: "STORAGE_RETENTION_DAYS unset (retention disabled)"
+    depends_on: [PR-11, PR-10]
+  - id: PR-31
+    title: Parallel ticket processing
+    closes: [M7]
+    impact: 4
+    effort: 4
+    change_type: flag
+    dormant: "WORKER_MAX_JOBS=1"
+    depends_on: [PR-19, PR-07, PR-22, PR-11]
+    manual_only: true
+  - id: PR-32
+    title: Update README and Makefile
+    closes: [M13]
+    impact: 1
+    effort: 1
+    change_type: docs
+    depends_on: [PR-00]
+
+  # ---------------- Cycle 2026-11-C1 additions (not from the audit) ----------------
+  - id: PR-33
+    title: Landing trace (donor, per-stage log and diffs)
+    impact: 4
+    effort: 3
+    change_type: safe
+    depends_on: [PR-23]
+  - id: PR-34
+    title: The queue never stops silently
+    impact: 3
+    effort: 2
+    change_type: safe
+    depends_on: [PR-00]
+    verify:
+      - "bash -n run_queue.sh scripts/prod.sh scripts/schedule.sh"
+
+  # ---------------- Cycle 2026-11-C2 candidates (owner QA loop) ----------------
+  - id: PR-35
+    title: QA fix command (run_qa.py) and the case base
+    impact: 5
+    effort: 3
+    change_type: safe
+    depends_on: [PR-16, PR-33]
+    verify:
+      - "uv run pytest -q -p no:cacheprovider tests/test_qa_fixer.py"
+      - "uv run python run_qa.py --help"
+
+  # ---------------- Cycle 2026-11-C2 candidates (landing hygiene, owner 2026-11-27) ----------------
+  - id: PR-36
+    title: Reference inventory of a finished landing
+    impact: 3
+    effort: 2
+    change_type: safe
+    depends_on: [PR-33]
+    verify:
+      - "uv run pytest -q -p no:cacheprovider tests/test_reference_inventory.py"
+      - "uv run python scripts/inventory_storage.py --help"
+  - id: PR-37
+    title: Donor head tags and links
+    impact: 4
+    effort: 2
+    change_type: flag
+    depends_on: [PR-36]
+  - id: PR-38
+    title: All data URIs become files
+    impact: 3
+    effort: 2
+    change_type: flag
+    depends_on: [PR-36]
+  - id: PR-39
+    title: A readable folder layout (local files)
+    impact: 4
+    effort: 4
+    change_type: flag
+    dormant: "ASSET_LAYOUT_ENABLED=false"
+    depends_on: [PR-36, PR-38, PR-16]
+  - id: PR-40
+    title: Markup validation and safe repairs
+    impact: 3
+    effort: 3
+    change_type: flag
+    depends_on: [PR-36]
+  - id: PR-41
+    title: Prettier as the last step
+    impact: 2
+    effort: 2
+    change_type: flag
+    depends_on: [PR-40]
+
+  # ---------------- Urgent (interrupt lane) ----------------
+  - id: PR-47
+    title: "Video: try every stream found on the donor"
+    impact: 5
+    effort: 2
+    change_type: flag
+    urgent: true
+    depends_on: [PR-33]
+  - id: PR-42
+    title: Model names from settings; off gemini-3.8-flash
+    impact: 4
+    effort: 1
+    change_type: safe
+    urgent: true
+    depends_on: [PR-00]
+    verify:
+      - "! grep -rn '3\\.8-flash' app run_qa.py --include=*.py"
+
+  # ---------------- Owner workflow ----------------
+  - id: PR-43
+    title: Storage by day
+    impact: 4
+    effort: 2
+    change_type: safe
+    depends_on: [PR-35]
+    verify:
+      - "uv run python scripts/migrate_storage_layout.py --help"
+
+  - id: PR-44
+    title: External assets become local files
+    impact: 3
+    effort: 2
+    change_type: flag
+    depends_on: [PR-39]
+  - id: PR-45
+    title: Inline <style> blocks become CSS files
+    impact: 3
+    effort: 2
+    change_type: flag
+    dormant: "ASSET_LAYOUT_ENABLED=false"
+    depends_on: [PR-39]
+  - id: PR-46
+    title: An agent places what PR-39 left in the root
+    impact: 3
+    effort: 3
+    change_type: flag
+    dormant: "ASSET_LAYOUT_AGENT_ENABLED=false"
+    depends_on: [PR-39]
+  - id: PR-48
+    title: Browser fallback for video streams
+    impact: 4
+    effort: 3
+    change_type: flag
+    dormant: "VIDEO_BROWSER_FALLBACK_ENABLED=false"
+    depends_on: [PR-49]
+  - id: PR-49
+    title: The VSL stage only for VSL landings, never silent
+    impact: 5
+    effort: 2
+    change_type: safe
+    depends_on: [PR-47]
+  - id: PR-50
+    title: "pandavideo: the right video, a protected player named as such"
+    impact: 3
+    effort: 1
+    change_type: safe
+    depends_on: [PR-47]
+  - id: PR-51
+    title: "Asset layout: judge only what the stage broke"
+    impact: 3
+    effort: 1
+    change_type: flag
+    dormant: "ASSET_LAYOUT_ENABLED=false"
+    depends_on: [PR-39]
+  - id: PR-52
+    title: "-SS landings: the editor validator expects no form, a rollback is never silent"
+    impact: 5
+    effort: 1
+    change_type: safe
+    depends_on: [PR-00]
+    urgent: true

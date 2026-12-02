@@ -4,10 +4,10 @@ import subprocess
 from dataclasses import replace
 from pathlib import Path
 
-from tools.foreman import agents, integrity
-from tools.foreman.config import Gate
-from tools.foreman.diffstat import FileChange, analyze
-from tools.foreman.risk import RED, Issue, ReviewVerdict, score
+from foreman import agents, integrity
+from foreman.config import Gate
+from foreman.diffstat import FileChange, analyze
+from foreman.risk import RED, Issue, ReviewVerdict, score
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -46,7 +46,7 @@ def test_emails_flagged_only_in_data_paths():
 
 
 def test_secret_findings_force_red_and_are_listed(policy):
-    pr = replace(__import__("tools.foreman.backlog", fromlist=["RoadmapPR"]).RoadmapPR(
+    pr = replace(__import__("foreman.backlog", fromlist=["RoadmapPR"]).RoadmapPR(
         id="PR-05", title="x", impact=1, effort=1, change_type="tests_only"))
     d = analyze([FileChange("tests/t.py", 3, 0)], policy)
     r = score(pr, policy, d, ReviewVerdict(True), secret_findings=["tests/t.py: 1 x JWT"])
@@ -84,10 +84,10 @@ def _repo(tmp_path: Path) -> Path:
 
 def test_pr17_scenario_ignored_fixture_dir_is_caught_and_fed_back(policy, backlog, tmp_path, monkeypatch):
     """Attempt 1 puts fixtures in a git-ignored ticket_assets/ (as PR-17 did); attempt 2 renames it."""
-    from tools.foreman import proc
-    from tools.foreman.pipeline import Pipeline
-    from tools.foreman.progress import AgentStream
-    from tools.foreman.state import State
+    from foreman import proc
+    from foreman.pipeline import Pipeline
+    from foreman.progress import AgentStream
+    from foreman.state import State
 
     repo = _repo(tmp_path)
     pol = replace(policy, repo_root=repo, work_dir=tmp_path / "wd", gates=(Gate("ok", "true"),),

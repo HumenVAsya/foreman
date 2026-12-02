@@ -1,4 +1,4 @@
-"""Improvement cycles (docs/foreman/F-04-cycles.md): analyse -> plan -> approve -> run -> close.
+"""Improvement cycles (docs/features/F-04-cycles.md): analyse -> plan -> approve -> run -> close.
 
 A cycle lives in docs/cycles/<id>/: plan.md (YAML front matter + free text), analysis.md, retro.md.
 Once any cycle exists, `next` / `run --next` only pick PRs of the approved cycle, plus roadmap PRs marked
@@ -15,8 +15,8 @@ from typing import Any
 
 import yaml
 
-from tools.foreman.backlog import Backlog, RoadmapPR
-from tools.foreman.config import Policy
+from foreman.backlog import Backlog, RoadmapPR
+from foreman.config import Policy
 
 STATUSES = ("draft", "approved", "closed")
 DEFAULT_DEADLINE_DAYS = 14
@@ -135,7 +135,7 @@ def get(policy: Policy, cycle_id: str | None) -> Cycle:
         raise CycleError(f"no cycle {cycle_id} in {cycles_dir(policy)}")
     c = current(cycles)
     if not c:
-        raise CycleError("no cycles yet: uv run python -m tools.foreman cycle new <YYYY-MM-Cn>")
+        raise CycleError("no cycles yet: foreman cycle new <YYYY-MM-Cn>")
     return c
 
 
@@ -151,7 +151,7 @@ def filter_ready(policy: Policy, ready: list[RoadmapPR]) -> tuple[list[RoadmapPR
     act = active(cycles)
     urgent = [p for p in ready if p.urgent]
     if not act:
-        note = "no approved cycle: only urgent PRs run (uv run python -m tools.foreman cycle status)"
+        note = "no approved cycle: only urgent PRs run (foreman cycle status)"
         return urgent, note
     allowed = set(act.pr_ids)
     picked = urgent + [p for p in ready if p.id in allowed and not p.urgent]

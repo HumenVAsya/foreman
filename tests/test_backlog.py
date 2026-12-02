@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from tools.foreman.backlog import Backlog, BacklogError, RoadmapPR, extract_spec
+from foreman.backlog import Backlog, BacklogError, RoadmapPR, extract_spec
 
 NOW = datetime(2026, 11, 20, tzinfo=timezone.utc)
 

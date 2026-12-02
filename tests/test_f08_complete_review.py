@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from tools.foreman import agents, gitops
-from tools.foreman.config import Gate
-from tools.foreman.diffstat import analyze
-from tools.foreman.risk import GREEN, Issue, ReviewVerdict, RiskResult
+from foreman import agents, gitops
+from foreman.config import Gate
+from foreman.diffstat import analyze
+from foreman.risk import GREEN, Issue, ReviewVerdict, RiskResult
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -68,7 +68,7 @@ def test_too_many_parts_is_an_incomplete_review(policy):
 def test_build_reviewer_prompt_does_not_truncate_a_part(policy):
     pol = _small_limits(policy)
     parts, _ = agents.review_chunks(_diff("app/a.py", 300, "a") + _diff("app/b.py", 300, "b"), pol)
-    from tools.foreman.backlog import RoadmapPR
+    from foreman.backlog import RoadmapPR
     pr = RoadmapPR(id="PR-99", title="t", impact=1, effort=1, change_type="safe")
     for part in parts:
         _, truncated = agents.build_reviewer_prompt(pr, "spec", part, pol.reviewer.max_diff_chars)
@@ -77,15 +77,15 @@ def test_build_reviewer_prompt_does_not_truncate_a_part(policy):
 
 # ------------------------------------------------------------------ pipeline.review
 def _pipeline(policy, backlog, tmp_path, **policy_kw):
-    from tools.foreman.pipeline import Pipeline
-    from tools.foreman.state import State
+    from foreman.pipeline import Pipeline
+    from foreman.state import State
 
     pol = replace(policy, work_dir=tmp_path / "wd", **policy_kw)
     return Pipeline(pol, backlog, State(tmp_path / "wd" / "state.json"))
 
 
 def test_every_part_is_reviewed_and_one_rejection_wins(policy, backlog, tmp_path, monkeypatch):
-    from tools.foreman.pipeline import Tokens
+    from foreman.pipeline import Tokens
 
     pol = _small_limits(policy, second_model=None)
     pipe = _pipeline(pol, backlog, tmp_path, reviewer=pol.reviewer)

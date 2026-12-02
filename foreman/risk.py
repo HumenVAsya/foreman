@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from tools.foreman.backlog import RoadmapPR
-from tools.foreman.config import Policy
-from tools.foreman.diffstat import DiffReport
+from foreman.backlog import RoadmapPR
+from foreman.config import Policy
+from foreman.diffstat import DiffReport
 
 GREEN, YELLOW, RED, BLOCKED = "green", "yellow", "red", "blocked"
 EMOJI = {GREEN: "🟢", YELLOW: "🟡", RED: "🔴", BLOCKED: "⛔"}
@@ -160,7 +160,7 @@ def score(
     if diff is not None and diff.human:
         overrides.append(f"human-only paths touched ({', '.join(sorted(set(diff.human)))})")
     if golden:
-        # F-09: a rewritten golden expectation changes the landing output; the owner checks it (a reviewer
+        # F-09: a rewritten golden expectation changes the project output; the owner checks it (a reviewer
         # approval is not enough, and the implementer must not regenerate expectations to make tests pass)
         overrides.append("golden/snapshot expectations rewritten")
     if test_findings:

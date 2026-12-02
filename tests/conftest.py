@@ -2,10 +2,11 @@ from pathlib import Path
 
 import pytest
 
-from tools.foreman.backlog import Backlog
-from tools.foreman.config import load_policy
+from foreman.backlog import Backlog
+from foreman.config import load_policy
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
+# a realistic project: the configuration and roadmap of the first project foreman ran (automation), frozen
+REPO_ROOT = Path(__file__).resolve().parent / "fixtures" / "automation"
 
 
 @pytest.fixture
@@ -22,7 +23,7 @@ def backlog(policy):
 def _no_real_agents(monkeypatch):
     """Tests never start a real agy agent (cost, time, flakiness). A test that needs the command line patches
     agents.agy_bin itself; any call that slips through fails fast as 'agent unavailable'."""
-    from tools.foreman import agents
+    from foreman import agents
 
     def unavailable() -> str:
         raise agents.AgentError("agy is disabled in tests")

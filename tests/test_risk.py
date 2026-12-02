@@ -1,6 +1,6 @@
-from tools.foreman.backlog import RoadmapPR
-from tools.foreman.diffstat import FileChange, analyze, parse_numstat
-from tools.foreman.risk import BLOCKED, GREEN, RED, YELLOW, ReviewVerdict, score
+from foreman.backlog import RoadmapPR
+from foreman.diffstat import FileChange, analyze, parse_numstat
+from foreman.risk import BLOCKED, GREEN, RED, YELLOW, ReviewVerdict, score
 
 
 def mk(ct="safe", impact=3, manual=False):

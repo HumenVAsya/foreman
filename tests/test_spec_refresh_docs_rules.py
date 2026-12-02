@@ -5,12 +5,12 @@ import subprocess
 from dataclasses import replace
 from pathlib import Path
 
-from tools.foreman import agents, docs_rules, proc, spec_refresh
-from tools.foreman.backlog import Backlog, RoadmapPR, extract_spec
-from tools.foreman.config import Gate
-from tools.foreman.diffstat import FileChange, analyze
-from tools.foreman.progress import AgentStream
-from tools.foreman.risk import ReviewVerdict
+from foreman import agents, docs_rules, proc, spec_refresh
+from foreman.backlog import Backlog, RoadmapPR, extract_spec
+from foreman.config import Gate
+from foreman.diffstat import FileChange, analyze
+from foreman.progress import AgentStream
+from foreman.risk import ReviewVerdict
 
 SPEC = """## PR-20: Remove the video compression race (R11)
 **Problem.** [scraper.py](../app/services/scraper.py) `KanbanScraper.process_ticket` starts `task_pre` with
@@ -211,8 +211,8 @@ def _repo(tmp_path: Path) -> Path:
 
 
 def _pipe(policy, repo, tmp_path, refresh=True):
-    from tools.foreman.pipeline import Pipeline
-    from tools.foreman.state import State
+    from foreman.pipeline import Pipeline
+    from foreman.state import State
 
     pol = replace(policy, repo_root=repo, work_dir=tmp_path / "wd", gates=(Gate("ok", "true"),),
                   reviewer=replace(policy.reviewer, second_model=None),
@@ -244,7 +244,7 @@ def _fake_agents(monkeypatch, refresh_result, attempts: list):
     monkeypatch.setattr(agents, "run_spec_refresh", refresher)
     monkeypatch.setattr(agents, "run_implementer", implementer)
     monkeypatch.setattr(agents, "run_reviewer", reviewer)
-    monkeypatch.setattr("tools.foreman.pipeline.Pipeline.spec", lambda self, pr: SPEC)
+    monkeypatch.setattr("foreman.pipeline.Pipeline.spec", lambda self, pr: SPEC)
     return seen
 
 

@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from tools.foreman import docs_status, gitops
-from tools.foreman.backlog import Backlog, RoadmapPR
+from foreman import docs_status, gitops
+from foreman.backlog import Backlog, RoadmapPR
 
 ROADMAP_MD = """# Roadmap
 
@@ -153,8 +153,8 @@ def _docs_repo(tmp_path: Path) -> Path:
 
 
 def _pipe(policy, repo, tmp_path, docs=None):
-    from tools.foreman.pipeline import Pipeline
-    from tools.foreman.state import State
+    from foreman.pipeline import Pipeline
+    from foreman.state import State
 
     docs = docs if docs is not None else {
         "status": [{"file": "docs/ROADMAP.md", "block": "prs"}, {"file": "docs/AUDIT.md", "block": "issues"}],

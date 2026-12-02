@@ -31,8 +31,8 @@ def _repo_with_branch(tmp_path: Path, branch: str) -> Path:
 
 
 def _pipe(policy, backlog, repo: Path, tmp_path: Path):
-    from tools.foreman.pipeline import Pipeline
-    from tools.foreman.state import State
+    from foreman.pipeline import Pipeline
+    from foreman.state import State
 
     pol = replace(policy, repo_root=repo, work_dir=tmp_path / "wd", spec_refresh=None)
     return Pipeline(pol, backlog, State(tmp_path / "wd" / "state.json"))

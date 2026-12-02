@@ -5,12 +5,12 @@ import subprocess
 from dataclasses import replace
 from pathlib import Path
 
-from tools.foreman import gates, integrity
-from tools.foreman.backlog import RoadmapPR
-from tools.foreman.config import Gate
-from tools.foreman.diffstat import FileChange, analyze
-from tools.foreman.gates import GateResult, count_findings, regressions
-from tools.foreman.risk import BLOCKED, RED, ReviewVerdict, RiskResult, score
+from foreman import gates, integrity
+from foreman.backlog import RoadmapPR
+from foreman.config import Gate
+from foreman.diffstat import FileChange, analyze
+from foreman.gates import GateResult, count_findings, regressions
+from foreman.risk import BLOCKED, RED, ReviewVerdict, RiskResult, score
 
 OK = ReviewVerdict(approve=True)
 
@@ -185,8 +185,8 @@ def test_baseline_key_depends_on_gate_commands(policy, tmp_path):
 
 # ------------------------------------------------------------------ auto-merge
 def test_sensitive_auto_merge_follows_the_policy_switch(policy, backlog, tmp_path):
-    from tools.foreman.pipeline import Pipeline
-    from tools.foreman.state import State
+    from foreman.pipeline import Pipeline
+    from foreman.state import State
 
     strict = replace(policy, merge={**policy.merge, "auto_merge_sensitive": False})
     pipe = Pipeline(strict, backlog, State(tmp_path / "s.json"))
@@ -220,8 +220,8 @@ def _repo(tmp_path: Path) -> Path:
 
 
 def _pipe(policy, backlog, repo, tmp_path):
-    from tools.foreman.pipeline import Pipeline
-    from tools.foreman.state import State
+    from foreman.pipeline import Pipeline
+    from foreman.state import State
 
     pol = replace(policy, repo_root=repo, work_dir=tmp_path / "wd", spec_refresh=None)  # never call a real agent
     return Pipeline(pol, backlog, State(tmp_path / "wd" / "state.json"))
@@ -270,7 +270,7 @@ def test_reject_is_remembered_for_stats(policy, backlog, tmp_path):
 
 
 def test_stats(policy, backlog, tmp_path, capsys):
-    from tools.foreman import cli
+    from foreman import cli
 
     repo = _repo(tmp_path)
     for i, (pr, risk, who) in enumerate([("PR-05", "green (1)", "auto (green)"), ("PR-02", "red (5)", "human")]):
@@ -289,8 +289,8 @@ def test_stats(policy, backlog, tmp_path, capsys):
 # ------------------------------------------------------------------ end to end
 def test_pipeline_run_end_to_end(policy, backlog, tmp_path, monkeypatch):
     """Fake agents, real git: implement -> gates -> findings -> review -> score -> local auto-merge."""
-    from tools.foreman import agents, proc
-    from tools.foreman.progress import AgentStream
+    from foreman import agents, proc
+    from foreman.progress import AgentStream
 
     repo = _repo(tmp_path)
     (repo / "tests").mkdir()

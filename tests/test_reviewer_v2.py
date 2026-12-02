@@ -4,14 +4,14 @@ import json
 import subprocess
 from pathlib import Path
 
-from tools.foreman import agents
-from tools.foreman.agents import (
+from foreman import agents
+from foreman.agents import (
     CHECKLIST, build_review_context, build_reviewer_prompt, changed_functions, changed_lines_by_file,
     merge_verdicts, parse_review,
 )
-from tools.foreman.backlog import RoadmapPR
-from tools.foreman.diffstat import FileChange, analyze
-from tools.foreman.risk import RED, Issue, ReviewVerdict, RiskResult, score
+from foreman.backlog import RoadmapPR
+from foreman.diffstat import FileChange, analyze
+from foreman.risk import RED, Issue, ReviewVerdict, RiskResult, score
 
 
 def env(data: dict) -> str:
@@ -88,8 +88,8 @@ def test_blocker_forces_red(policy):
 
 
 def test_incomplete_review_costs_points_and_blocks_auto_merge(policy, backlog, tmp_path):
-    from tools.foreman.pipeline import Pipeline
-    from tools.foreman.state import State
+    from foreman.pipeline import Pipeline
+    from foreman.state import State
 
     v = ReviewVerdict(True, complete=False, incomplete_reasons=["diff truncated"])
     base = score(mk(), policy, small_diff(policy), ReviewVerdict(True))
@@ -185,8 +185,8 @@ def test_build_review_context_includes_function_and_callers(tmp_path):
 
 # ------------------------------------------------------------- second opinion
 def test_second_opinion_triggers(policy, backlog, tmp_path):
-    from tools.foreman.pipeline import Pipeline
-    from tools.foreman.state import State
+    from foreman.pipeline import Pipeline
+    from foreman.state import State
 
     import dataclasses
 
@@ -211,8 +211,8 @@ def test_second_opinion_triggers(policy, backlog, tmp_path):
 def test_no_second_opinion_without_second_model(policy, backlog, tmp_path):
     import dataclasses
 
-    from tools.foreman.pipeline import Pipeline
-    from tools.foreman.state import State
+    from foreman.pipeline import Pipeline
+    from foreman.state import State
 
     policy = dataclasses.replace(policy, reviewer=dataclasses.replace(policy.reviewer, second_model=None))
     pipe = Pipeline(policy, backlog, State(tmp_path / "s.json"))
@@ -221,7 +221,7 @@ def test_no_second_opinion_without_second_model(policy, backlog, tmp_path):
 
 
 def test_run_reviewer_uses_model_override_and_flags_truncation(policy, backlog, tmp_path, monkeypatch):
-    from tools.foreman import proc
+    from foreman import proc
 
     seen = {}
 
@@ -241,9 +241,9 @@ def test_run_reviewer_uses_model_override_and_flags_truncation(policy, backlog, 
 def test_check_reviewer_command(policy, backlog, tmp_path, monkeypatch, capsys):
     from dataclasses import replace as dc_replace
 
-    from tools.foreman import cli, proc
-    from tools.foreman.pipeline import Pipeline
-    from tools.foreman.state import State
+    from foreman import cli, proc
+    from foreman.pipeline import Pipeline
+    from foreman.state import State
 
     good = env({"approve": False, "checklist": checklist(), "summary": "s",
                 "concerns": [{"severity": "blocker", "file": "app/services/canary.py",

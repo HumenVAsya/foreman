@@ -29,6 +29,11 @@ Use this to check callers, return values, error paths and behaviour outside the 
 {context}
 ===== END CONTEXT =====
 
+## Project context (from the project's own docs: what a correct result means here)
+===== BEGIN PROJECT CONTEXT =====
+{project_context}
+===== END PROJECT CONTEXT =====
+
 ## How to review
 Go through each checklist item and decide it from the code, not from the author's comments or test names.
 For every item give `ok` and one sentence of `evidence` pointing to a concrete file/function/line.
@@ -37,7 +42,7 @@ For every item give `ok` and one sentence of `evidence` pointing to a concrete f
 - `tests_prove_change`: at least one new/changed test would FAIL without the production change (not just exercise mocks).
 - `no_tests_weakened`: no existing test, assert, fixture or marker was removed, skipped, loosened or made vacuous.
 - `no_bugs`: no wrong error handling, unbound/None variables on some path, missing awaits, resource leaks, races, blocking calls in async code, or hard-coded secrets.
-- `production_output_safe`: no unintended change to generated landing output, files written, or ticket status.
+- `production_output_safe`: no unintended change to what the project produces in production (see the project context: generated output, files written, persisted state or statuses).
 - `docs_updated`: the living docs listed below still describe the code after this change (new modules, settings/env
   variables, public functions, outputs, state transitions, run instructions). Not ok = something they describe is now
   wrong or missing. This item alone is reported as minor and does not block approval.

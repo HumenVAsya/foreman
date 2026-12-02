@@ -1,4 +1,4 @@
-"""Improvement cycles (docs/foreman/F-04-cycles.md): plan files, approval rules, selection, amend, close."""
+"""Improvement cycles (docs/features/F-04-cycles.md): plan files, approval rules, selection, amend, close."""
 
 import subprocess
 from datetime import date, datetime, timedelta, timezone
@@ -7,9 +7,9 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tools.foreman import cycles, drift
-from tools.foreman.backlog import Backlog
-from tools.foreman.config import load_policy
+from foreman import cycles, drift
+from foreman.backlog import Backlog
+from foreman.config import load_policy
 
 ROADMAP = {"prs": [
     {"id": "PR-01", "title": "a", "impact": 4, "effort": 1, "change_type": "safe"},
@@ -190,7 +190,7 @@ def test_drift_reports_cycle_state(repo):
 
 
 def test_repository_first_cycle_can_be_approved(policy, backlog):
-    from tools.foreman import gitops
+    from foreman import gitops
 
     c = cycles.get(policy, "2026-11-C1")
     if c.status != "draft":
@@ -199,7 +199,7 @@ def test_repository_first_cycle_can_be_approved(policy, backlog):
 
 
 def test_one_foreman_process_per_repository(tmp_path):
-    from tools.foreman.state import AlreadyRunning, run_lock
+    from foreman.state import AlreadyRunning, run_lock
 
     with run_lock(tmp_path):
         with pytest.raises(AlreadyRunning, match="another foreman process"):

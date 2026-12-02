@@ -1,4 +1,4 @@
-"""foreman drift (docs/foreman/F-01-drift.md): desired vs actual state, read-only, no secrets in the output."""
+"""foreman drift (docs/features/F-01-drift.md): desired vs actual state, read-only, no secrets in the output."""
 
 import hashlib
 import json
@@ -9,9 +9,9 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tools.foreman import drift
-from tools.foreman.backlog import Backlog
-from tools.foreman.config import load_policy
+from foreman import drift
+from foreman.backlog import Backlog
+from foreman.config import load_policy
 
 ROADMAP = {
     "prs": [
@@ -300,7 +300,7 @@ def test_foreman_run_in_production_is_red(project):
 
 
 def test_cli_refuses_to_run_in_the_production_checkout(tmp_path, monkeypatch, capsys):
-    from tools.foreman import cli
+    from foreman import cli
 
     assert cli.production_checkout(tmp_path) is None
     (tmp_path / ".env").write_text("APP_ENV=development\nDEPLOY_ROLE=production\n")

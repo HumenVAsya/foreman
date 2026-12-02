@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from tools.foreman import agents, integrity
-from tools.foreman.backlog import RoadmapPR
-from tools.foreman.diffstat import FileChange, analyze
-from tools.foreman.risk import RED, ReviewVerdict, score
+from foreman import agents, integrity
+from foreman.backlog import RoadmapPR
+from foreman.diffstat import FileChange, analyze
+from foreman.risk import RED, ReviewVerdict, score
 
 
 def _diff(path: str, old: str, new: str) -> str:

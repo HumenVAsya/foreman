@@ -25,8 +25,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from tools.foreman.backlog import RoadmapPR
-from tools.foreman.config import Policy
+from foreman.backlog import RoadmapPR
+from foreman.config import Policy
 
 STATUSES = ("current", "updated", "obsolete")
 
