@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from foreman import agents, docs_rules, docs_status, gates, github, gitops, integrity, spec_refresh
+from foreman import agents, docs_rules, docs_status, gates, github, gitops, integrity, proof, spec_refresh
 from foreman.backlog import Backlog, RoadmapPR, extract_spec
 from foreman.config import Gate, Policy
 from foreman.diffstat import DiffReport, analyze, parse_numstat
@@ -58,6 +58,7 @@ class Pipeline:
         self.repo = policy.repo_root
         self.actual_model: str | None = None
         self.last_results: dict[str, gates.GateResult] = {}  # gate results of the last check() run
+        self.last_proof: proof.Proof | None = None  # F-10: the changed tests on the base commit
 
     # ------------------------------------------------------------- helpers
     def merged(self) -> dict[str, datetime]:
@@ -252,6 +253,8 @@ class Pipeline:
         if docs_rules.rules(self.policy):
             lines.append("- documentation rules (" + ", ".join(r.name for r in docs_rules.rules(self.policy))
                          + "): satisfied")
+        if self.last_proof is not None and self.last_proof.status != proof.SKIPPED:
+            lines.append(f"- {self.last_proof.line()} (run by the orchestrator: the PR's test files on the base commit)")
         if findings:
             lines.append("- INTEGRITY WARNINGS (tests weakened / possible secrets; check whether each is justified):")
             lines += [f"  - {f}" for f in findings]
@@ -409,6 +412,13 @@ class Pipeline:
                 lines.append(f"- refreshed spec: `{self.policy.reports_dir / (pr.id + '-spec.md')}`")
         if pr.verify:
             lines += ["", "## PR-specific verification", *[f"- `{c}`" for c in pr.verify]]
+        pf = self.last_proof
+        if pf is not None:
+            lines += ["", f"## Tests vs base: {pf.status}", f"- {pf.line()}"]
+            lines += [f"- module: `{m}`" for m in pf.modules[:10]]
+            lines += [f"- fails on base: `{t}`" for t in pf.failing[:10]]
+            if len(pf.failing) > 10:
+                lines.append(f"- … {len(pf.failing) - 10} more")
         if regressions:
             lines += ["", "## Failing checks"]
             lines += [f"- **{r.gate}**: {r.reason}" for r in regressions]
@@ -610,6 +620,10 @@ class Pipeline:
             log.warning("[%s] ⚠ tests: %s", pr.id, f)
         for f in secrets:
             log.warning("[%s] ⚠ secrets: %s", pr.id, f)
+        # F-10: do the changed tests fail without the change?
+        self.last_proof = proof.run(self.policy, self.repo, wt, base_sha, pr, logs)
+        (log.warning if self.last_proof.status == proof.PROVES_NOTHING else log.info)(
+            "[%s] %s", pr.id, self.last_proof.line())
 
         # 5. independent review (+ second opinion on risky PRs)
         # second-opinion triggers ("static_red") see the score before review, golden/size/sensitive included
@@ -619,7 +633,8 @@ class Pipeline:
 
         # 6. final score; amend commit with the final risk trailer
         risk = score(pr, self.policy, diff, review, attempts=attempt, test_findings=findings,
-                     secret_findings=secrets)
+                     secret_findings=secrets,
+                     tests_prove_nothing=self.last_proof.status == proof.PROVES_NOTHING)
         gitops.git("commit", "--amend", "-q", "-m", self.commit_message(pr, risk, review.summary), cwd=wt)
         # approve merges exactly this commit: anything committed on the branch later was not checked (F-08)
         self.state.update(pr.id, checked_sha=gitops.rev_parse(wt, "HEAD"))
@@ -628,7 +643,7 @@ class Pipeline:
                           review_concerns=review.concerns, tokens=tokens.by_role, base=base_sha,
                           review_summary=review.summary, implementer_summary=implementer_summary[:4000],
                           reviewer_approved=bool(review.available and review.approve),
-                          test_findings=findings, secret_findings=secrets)
+                          test_findings=findings, secret_findings=secrets, proof=self.last_proof.as_dict())
 
         # 7. hand-off
         return self._publish(pr, risk, review, report, push, auto_approve=auto_approve,

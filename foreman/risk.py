@@ -99,6 +99,7 @@ def score(
     golden_changed: bool = False,
     test_findings: list[str] | None = None,
     secret_findings: list[str] | None = None,
+    tests_prove_nothing: bool = False,
 ) -> RiskResult:
     pts, reasons = static_score(pr, policy)
     dyn = policy.risk.get("dynamic", {})
@@ -138,6 +139,11 @@ def score(
             p = int(dyn.get("reviewer_incomplete", 2))
             pts += p
             reasons.append(f"+{p} review incomplete: {'; '.join(review.incomplete_reasons) or 'unknown'}")
+    if tests_prove_nothing:
+        # F-10: every changed test passes on base without the change: the tests do not prove what the PR does
+        p = int(dyn.get("tests_pass_on_base", 2))
+        pts += p
+        reasons.append(f"+{p} changed tests pass on base without the change (they do not prove it)")
     if attempts >= 2:
         p = int(dyn.get("retries", 1))
         pts += p

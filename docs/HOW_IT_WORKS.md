@@ -9,6 +9,12 @@ foreman is an **engine** (this repository) that works on **projects**. Everythin
 
 foreman finds the project from `--repo PATH`, then `$FOREMAN_REPO`, then the nearest `foreman.yaml` from the current directory upwards. Run it from inside the project: `cd ~/automation && foreman status`.
 
+Checks added after the move to a standalone tool:
+- **F-10** [the PR's tests must prove the change](features/F-10-tests-prove-the-change.md): changed tests run on the
+  base commit; tests that pass there without the change cost risk points.
+- **F-11** [release watch](features/F-11-release-watch.md): `foreman drift` compares the release in production with
+  the previous one using the project's own metrics.
+
 Examples below come from the first project, `automation` (a landing-page pipeline); its frozen config is the test fixture in `tests/fixtures/automation/`.
 
 ---

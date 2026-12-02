@@ -4,7 +4,8 @@ Desired state: roadmap.yaml, release tags, documented settings, accepted excepti
 Actual state: git history, the production checkout and its .env, foreman's own bookkeeping.
 
 Read-only by construction: only read-only git commands and file reads. Values from the production .env are
-read only for keys listed in drift.expect_env, so secrets never reach the output.
+read only for keys listed in drift.expect_env, so secrets never reach the output. The one exception is
+drift.watch (F-11): it runs the project's own metrics command, which may refresh the project's metrics store.
 """
 
 from __future__ import annotations
@@ -21,14 +22,14 @@ from typing import Any, Callable
 
 import yaml
 
-from foreman import docs_status, gitops
+from foreman import docs_status, gitops, watch
 from foreman.backlog import Backlog
 from foreman.config import Policy
 from foreman.state import IN_FLIGHT, State
 
 SEVERITIES = ("red", "warn", "info")
 ICON = {"red": "🔴", "warn": "🟡", "info": "ℹ️"}
-AREAS = ("cycle", "prod", "manual", "env", "flags", "docs", "workspace")
+AREAS = ("cycle", "prod", "watch", "manual", "env", "flags", "docs", "workspace")
 STALE_STATE_DAYS = 7
 _KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -69,6 +70,7 @@ class DriftConfig:
     expect_env: dict[str, str] = field(default_factory=dict)
     undeployed_days: int = 3
     accepted: tuple[Accepted, ...] = ()
+    watch: dict[str, Any] = field(default_factory=dict)  # F-11: metrics per release (watch.py)
 
 
 def load_config(policy: Policy) -> DriftConfig:
@@ -98,6 +100,7 @@ def load_config(policy: Policy) -> DriftConfig:
         expect_env={str(k): str(v) for k, v in (raw.get("expect_env") or {}).items()},
         undeployed_days=int(raw.get("undeployed_days", 3)),
         accepted=tuple(accepted),
+        watch=watch.settings(raw["watch"]) if (raw.get("watch") or {}).get("cmd") else {},
     )
 
 
@@ -239,6 +242,44 @@ def check_prod(ctx: Context) -> list[Finding]:
         detail = "\n".join(_git(ctx.repo, "log", "-1", "--format=%h %s", s) for s in code[:20])
         out.append(Finding("prod:behind", "info", "prod",
                            f"{ctx.base} is {len(ahead)} commit(s) ahead of production; {what}", detail=detail))
+    return out
+
+
+def check_watch(ctx: Context) -> list[Finding]:
+    """F-11: the release in production against the newest earlier release with enough traffic."""
+    cfg = ctx.cfg.watch
+    if not cfg:
+        return []
+    names = [name for name, _sha, _when in ctx.release_tags]
+    current = [t for t in ctx.prod_tags if t in names]
+    if not current:
+        return [Finding("watch:no-release", "info", "watch", "production is not on a known release tag: "
+                        "nothing to compare")]
+    cur = max(current, key=names.index)
+    idx = names.index(cur)
+    earlier = names[max(0, idx - int(cfg["lookback"])):idx]
+    if not earlier:
+        return [Finding(f"watch:{cur}", "info", "watch", f"{cur} is the first release: nothing to compare with")]
+    try:
+        data = watch.fetch(cfg, ctx.repo, earlier + [cur])
+    except watch.WatchError as e:
+        return [Finding("watch:failed", "warn", "watch", f"the metrics command failed: {e}",
+                        action=f"run it by hand: {cfg['cmd']}")]
+    comp = watch.compare(cur, earlier, data, cfg)
+    if comp.previous is None:
+        return [Finding(f"watch:{cur}", "info", "watch", f"{cur}: {comp.note}")]
+    vs = f"{cur} vs {comp.previous}"
+    table = "\n".join(c.text() for c in comp.changes)
+    out = [Finding(f"watch:regressed:{cur}:{c.metric}", "warn", "watch", f"{vs}: {c.text()}",
+                   detail=table,
+                   action="check the project report for this release; if it is real, add it to docs/inbox.md "
+                          "(or accept it in drift.accepted with a reason)")
+           for c in comp.regressions]
+    better = sum(1 for c in comp.changes if c.verdict == "better")
+    out.append(Finding(f"watch:{cur}", "info", "watch",
+                       f"{vs}: {len(comp.regressions)} worse, {better} better, "
+                       f"{len(comp.changes) - len(comp.regressions) - better} unchanged or too few samples",
+                       detail=table))
     return out
 
 
@@ -479,7 +520,7 @@ def check_cycle(ctx: Context) -> list[Finding]:
 
 
 CHECKS: tuple[Callable[[Context], list[Finding]], ...] = (
-    check_cycle, check_prod, check_manual, check_env, check_flags, check_docs, check_workspace,
+    check_cycle, check_prod, check_watch, check_manual, check_env, check_flags, check_docs, check_workspace,
 )
 
 
