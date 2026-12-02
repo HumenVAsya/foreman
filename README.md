@@ -39,6 +39,8 @@ What lives where:
 | what to deliver: roadmap + specs | `docs/roadmap.yaml` + spec markdown in the project |
 | what a correct result means in the project (reviewer context) | `context_file` in `foreman.yaml` |
 | in-flight state, worktrees, reports | `work_dir` (default `.foreman/` in the project, git-ignored) |
+| optional: run changed tests on base (F-10) | `prove:` in `foreman.yaml` |
+| optional: metrics per release for `drift` (F-11) | `drift.watch:` in `foreman.yaml` + a metrics command in the project |
 
 The engine is outside the project, so a project's agents cannot change it.
 
