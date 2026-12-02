@@ -10,7 +10,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-IN_FLIGHT = {"in_progress", "awaiting_approval", "pr_open"}
+IN_FLIGHT = {"in_progress", "interrupted", "awaiting_approval", "pr_open"}
+INTERRUPTED_REASON = ("foreman stopped in the middle of the run (Ctrl-C, closed terminal, sleep or crash); "
+                      "continue with --revise or start over with reject")
 
 
 class State:
@@ -50,6 +52,13 @@ class State:
             if e.get("status") in IN_FLIGHT and pr_id not in merged
         ]
 
+    def mark_interrupted(self) -> list[str]:
+        """F-09: 'in_progress' entries left by a process that no longer runs. Call only while holding run_lock."""
+        stale = [pr_id for pr_id, e in self.data["prs"].items() if e.get("status") == "in_progress"]
+        for pr_id in stale:
+            self.update(pr_id, status="interrupted", reason=INTERRUPTED_REASON)
+        return stale
+
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(json.dumps(self.data, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -82,3 +91,44 @@ def run_lock(work_dir: Path) -> Iterator[None]:
         yield
     finally:
         fh.close()
+
+
+def lock_held(work_dir: Path) -> bool:
+    """Whether a foreman process holds run.lock right now (without taking it)."""
+    path = work_dir / "run.lock"
+    if not path.exists():
+        return False
+    with open(path, "a+", encoding="utf-8") as fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(fh, fcntl.LOCK_UN)
+        return False
+
+
+@contextmanager
+def keep_awake(enabled: bool = True) -> Iterator[str | None]:
+    """F-09: on macOS, keep the machine from idle-sleeping while this process runs (`caffeinate -i -w <pid>`).
+
+    A sleeping laptop freezes agy and the gates mid-run. Disable with FOREMAN_NO_CAFFEINATE=1.
+    Yields a short description of what was done (None if nothing).
+    """
+    import shutil
+    import subprocess
+    import sys
+
+    proc = None
+    if enabled and sys.platform == "darwin" and not os.environ.get("FOREMAN_NO_CAFFEINATE"):
+        exe = shutil.which("caffeinate")
+        if exe:
+            try:
+                proc = subprocess.Popen([exe, "-i", "-w", str(os.getpid())],
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except OSError:
+                proc = None
+    try:
+        yield "caffeinate -i" if proc else None
+    finally:
+        if proc and proc.poll() is None:
+            proc.terminate()

@@ -113,3 +113,18 @@ def ignored_new_files(listing: str) -> list[str]:
             continue
         out.append(p)
     return sorted(out)
+
+
+def golden_regenerated(log_paths) -> list[str]:
+    """F-09: the implementer ran a golden regeneration command (seen in its own log). Not a failing check: it makes
+    the PR red, so the owner looks at the rewritten expectations."""
+    found = []
+    for path in log_paths:
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if "--update-golden" in text:
+            found.append(f"the implementer ran --update-golden ({path.name}): expectations may have been "
+                         f"regenerated to match the new output")
+    return found

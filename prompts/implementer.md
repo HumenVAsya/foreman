@@ -20,6 +20,9 @@ Closes roadmap items: {closes}
    Changing these is allowed only if the specification requires it, and then always needs a human:
 {human}
 6. Do NOT run `git commit`, `git push`, `git checkout` or change branches. The orchestrator commits.
+   Do NOT regenerate golden/snapshot expectations (no `--update-golden`, no rewriting `expected/` files to match
+   your output). A failing golden test means the output changed: fix the code, or, when the specification asks for
+   the new output, write the expected files explicitly and say so in your summary. The owner checks every change.
 7. Do NOT add secrets, tokens or passwords anywhere.
 8. Keep the diff small and focused. Match the existing code style.
 

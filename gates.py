@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import json
 import logging
@@ -209,6 +210,29 @@ def regressions(
             continue
         if not res.ok and (base is None or base.ok):
             out.append(Regression(name, "command failed", res.tail))
+    return out
+
+
+def red_base(baseline: dict[str, GateResult] | None, allowed: tuple[str, ...] = ()) -> list[str]:
+    """Failures on the base commit that are not on the allow list (F-09: the base has to be green).
+
+    A failure on main is invisible to "no new failures" checks: every PR inherits it and nobody fixes it.
+    `allowed` holds "gate" (the whole gate may fail) or "gate::pattern" (fnmatch on the test id).
+    """
+    out: list[str] = []
+    for name, res in (baseline or {}).items():
+        if name in allowed:
+            continue
+        pats = [a.split("::", 1)[1] for a in allowed if a.startswith(name + "::")]
+        if res.timed_out:
+            out.append(f"{name}: timed out")
+            continue
+        fails = [f for f in _norm(res, res.failures) if not any(fnmatch.fnmatchcase(f, p) for p in pats)]
+        if fails:
+            shown = ", ".join(sorted(fails)[:5]) + (f" (+{len(fails) - 5} more)" if len(fails) > 5 else "")
+            out.append(f"{name}: {len(fails)} failing on base: {shown}")
+        elif not res.ok and not res.failures:
+            out.append(f"{name}: command failed on base")
     return out
 
 

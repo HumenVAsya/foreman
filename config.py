@@ -39,6 +39,10 @@ class AgentSettings:
     # reviewer only: a diff larger than max_diff_chars is reviewed in parts (each part in full, verdicts merged);
     # beyond this many parts the rest is not reviewed and the review is incomplete (F-08)
     max_review_parts: int = 6
+    # reviewer only (F-09): parts reviewed at the same time (1 = one after another)
+    parallel_parts: int = 3
+    # reviewer only (F-09): revisions of one PR before foreman asks the owner to decide (approve, split, reject)
+    max_revisions: int = 2
 
 
 @dataclass(frozen=True)
@@ -63,6 +67,8 @@ class Policy:
     docs: dict[str, Any] = field(default_factory=dict)  # status blocks + change notes (docs_status.py)
     spec_refresh: AgentSettings | None = None           # check the spec against current code (spec_refresh.py)
     drift: dict[str, Any] = field(default_factory=dict)  # desired vs actual state checks (drift.py)
+    # F-09: failures allowed on the base commit ("gate" or "gate::test-id pattern"); any other base failure stops runs
+    base_allowed_failures: tuple[str, ...] = ()
 
     @property
     def worktrees_dir(self) -> Path:
@@ -117,6 +123,7 @@ def load_policy(repo_root: Path, path: Path | None = None) -> Policy:
         release_tag_pattern=str(raw.get("release_tag_pattern", "rel-*")),
         docs=raw.get("docs") or {},
         drift=raw.get("drift") or {},
+        base_allowed_failures=tuple((raw.get("baseline") or {}).get("allowed_failures") or ()),
         spec_refresh=_agent(raw["spec_refresh"]) if (raw.get("spec_refresh") or {}).get("enabled", True)
         and raw.get("spec_refresh") else None,
     )

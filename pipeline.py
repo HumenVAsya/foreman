@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -182,9 +183,9 @@ class Pipeline:
             log.info("[%s]    ? %s", pr.id, q[:240])
         return r.effective(spec), r
 
-    def baseline(self, base_sha: str) -> dict[str, gates.GateResult]:
+    def baseline(self, base_sha: str, fresh: bool = False) -> dict[str, gates.GateResult]:
         """Gate results on the untouched base commit, in a throwaway detached worktree (cached)."""
-        cached = gates.load_baseline(self.policy, base_sha)
+        cached = None if fresh else gates.load_baseline(self.policy, base_sha)
         if cached is not None:
             return cached
         path = self.policy.worktrees_dir / f"_baseline-{base_sha[:8]}"
@@ -277,6 +278,7 @@ class Pipeline:
     def review(
         self, pr: RoadmapPR, spec: str, wt: Path, base_sha: str, diff: DiffReport, static: RiskResult,
         logs: Path, tokens: "Tokens", findings: list[str] | None = None,
+        previous: str = "", revision_files: list[str] | None = None,
     ) -> ReviewVerdict:
         from tools.foreman.diffstat import _match
 
@@ -293,13 +295,25 @@ class Pipeline:
                  f" in {len(parts)} parts, each reviewed in full" if len(parts) > 1 else "", len(context))
 
         def review_all(model: str | None, log_name: str, role: str) -> ReviewVerdict:
-            verdicts = []
-            for i, part in enumerate(parts, 1):
+            extra = {"previous": previous} if previous else {}
+
+            def one(i: int, part: str):
                 if len(parts) > 1:
                     log.info("[%s] review part %d/%d (%d chars) …", pr.id, i, len(parts), len(part))
                 log_file = logs / (f"{log_name}.log" if len(parts) == 1 else f"{log_name}-part{i}.log")
-                v, usage = agents.run_reviewer(pr, spec, part, self.policy, wt, log_file,
-                                               context=context, checks=checks, model=model)
+                return agents.run_reviewer(pr, spec, part, self.policy, wt, log_file,
+                                           context=context, checks=checks, model=model, **extra)
+
+            workers = max(1, min(s.parallel_parts or 1, len(parts)))
+            if workers == 1:
+                results = [one(i, part) for i, part in enumerate(parts, 1)]
+            else:  # F-09: parts are independent agy processes; results are kept in part order
+                log.info("[%s] reviewing %d parts, %d at a time", pr.id, len(parts), workers)
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    futures = [pool.submit(one, i, part) for i, part in enumerate(parts, 1)]
+                    results = [f.result() for f in futures]
+            verdicts = []
+            for v, usage in results:
                 tokens.add(role, usage)
                 verdicts.append(v)
             merged = verdicts[0] if len(verdicts) == 1 else agents.merge_verdicts(verdicts)
@@ -320,7 +334,14 @@ class Pipeline:
             second = review_all(s.second_model, "reviewer-second", "reviewer-second")
             self._log_review(pr, second)
             verdicts.append(second)
-        return agents.merge_verdicts(verdicts)
+        merged = agents.merge_verdicts(verdicts)
+        if revision_files:
+            limited = agents.limit_to_revision(merged, revision_files)
+            if limited.approve != merged.approve or limited.count("major") != merged.count("major"):
+                log.info("[%s] F-09: %d new major concern(s) outside the files this revision changed -> minor",
+                         pr.id, merged.count("major") - limited.count("major"))
+            merged = limited
+        return merged
 
     @staticmethod
     def _log_review(pr: RoadmapPR, v: ReviewVerdict) -> None:
@@ -440,6 +461,13 @@ class Pipeline:
                                                      f"or `reject {pr.id}` to start over")
         if revise and not has_branch:
             return Outcome(pr.id, "blocked", message="nothing to revise: no branch yet")
+        revisions = int(self.state.get(pr.id).get("revisions", 0) or 0)
+        max_rev = self.policy.reviewer.max_revisions
+        if revise and not recheck and max_rev and revisions >= max_rev and not force:
+            return Outcome(pr.id, "blocked", message=(
+                f"{pr.id} already had {revisions} revision(s) (reviewer.max_revisions={max_rev}). Each round reviews "
+                f"more code and finds new concerns; decide instead: approve it, split the rest into a follow-up PR, "
+                f"or reject it and re-specify. To revise anyway: run --pr {pr.id} --revise --force"))
 
         spec = self.spec(pr)
         static = score(pr, self.policy)
@@ -455,6 +483,21 @@ class Pipeline:
 
         # 1. baseline on the untouched base commit (cached)
         baseline = self.baseline(base_sha)
+        red = gates.red_base(baseline, self.policy.base_allowed_failures)
+        if red and not force:
+            # one fresh run before blaming main: a flaky test fails once, a real failure fails again
+            log.warning("[%s] base %s is red (%s); running the base gates once more …",
+                        pr.id, base_sha[:8], "; ".join(red))
+            baseline = self.baseline(base_sha, fresh=True)
+            red = gates.red_base(baseline, self.policy.base_allowed_failures)
+        if red and not force:
+            return Outcome(pr.id, "blocked", message=(
+                f"base {self.policy.base_branch} ({base_sha[:8]}) is red, so new failures would hide behind old ones:\n  "
+                + "\n  ".join(red)
+                + "\nFix main first (a small Foreman-Manual commit), or list known failures in foreman.yaml "
+                  "baseline.allowed_failures, or run with --force."))
+        if red:
+            log.warning("[%s] base is red (--force): %s", pr.id, "; ".join(red))
 
         # 2. worktree (new, or existing branch rebased onto the current base for --revise)
         gitops.add_worktree(self.repo, wt, pr.branch, base_sha)
@@ -485,6 +528,9 @@ class Pipeline:
         elif note:
             feedback = self._format_feedback([], [], note)
         self.state.update(pr.id, status="in_progress", branch=pr.branch, worktree=str(wt), base=base_sha)
+        # F-09: what the previous review said, before this run overwrites it
+        prior_concerns = list(self.state.get(pr.id).get("review_concerns") or []) if revise else []
+        revision_start = gitops.rev_parse(wt, "HEAD") if revise else None
 
         # 2b. spec refresh: does the spec still match the code? (implementer and reviewer get the result)
         if not no_refresh:
@@ -541,6 +587,7 @@ class Pipeline:
             return Outcome(pr.id, "failed", risk, f"gates failed after {attempt} attempts; see {report}")
 
         # 4. forbidden-path check, commit
+        implemented = revise and not skip_implementer
         diff = analyze(parse_numstat(gitops.numstat(wt, base_sha)), self.policy)
         if diff.forbidden:
             risk = score(pr, self.policy, diff)
@@ -549,7 +596,15 @@ class Pipeline:
             return Outcome(pr.id, "blocked", risk, f"forbidden paths touched; see {report}")
         prelim = score(pr, self.policy, diff, attempts=attempt)
         gitops.commit_all(wt, self.commit_message(pr, prelim))
+        revision_files: list[str] = []
+        if implemented and revision_start:
+            revision_files = [f for f in gitops.git("diff", "--name-only", revision_start, "HEAD",
+                                                    cwd=wt).splitlines() if f]
+            revisions += 1
+            self.state.update(pr.id, revisions=revisions)
+        previous = agents.previous_review_section(revisions if revise else 0, prior_concerns, note, revision_files)
         findings = self.suite_findings(wt, base_sha, baseline)
+        findings += integrity.golden_regenerated(sorted(logs.glob("implementer-*.log")))
         secrets = integrity.scan_secrets(gitops.diff_text(wt, base_sha), self.policy.reviewer.summarize_paths)
         for f in findings:
             log.warning("[%s] ⚠ tests: %s", pr.id, f)
@@ -559,7 +614,8 @@ class Pipeline:
         # 5. independent review (+ second opinion on risky PRs)
         # second-opinion triggers ("static_red") see the score before review, golden/size/sensitive included
         review = self.review(pr, spec, wt, base_sha, diff, prelim, logs, tokens,
-                             findings + [f"possible secret: {x}" for x in secrets])
+                             findings + [f"possible secret: {x}" for x in secrets],
+                             previous=previous, revision_files=revision_files)
 
         # 6. final score; amend commit with the final risk trailer
         risk = score(pr, self.policy, diff, review, attempts=attempt, test_findings=findings,
@@ -647,28 +703,70 @@ class Pipeline:
         return Outcome(pr.id, "awaiting_approval", risk, hint)
 
     # ------------------------------------------------------ approve / reject
+    DOCS_ONLY_PATHS = ("docs/*", "*.md")
+
+    def docs_only_move(self, old_base: str, head: str) -> list[str] | None:
+        """Files changed on the base branch since ``old_base``, when every one of them is documentation
+        (``merge.docs_only_paths``, default docs/* and *.md); None when any other file changed.
+
+        Such a move cannot change what the gates tested, so approve may rebase onto it without a new check.
+        """
+        from tools.foreman.diffstat import _match
+
+        files = [f for f in gitops.git("diff", "--name-only", old_base, head, cwd=self.repo).splitlines() if f]
+        patterns = tuple(self.policy.merge.get("docs_only_paths") or self.DOCS_ONLY_PATHS)
+        if files and all(_match(f, patterns) for f in files):
+            return files
+        return None
+
     def approve(self, pr: RoadmapPR, auto: bool = False, tier: str = GREEN) -> Outcome:
         if not gitops.branch_exists(self.repo, pr.branch):
             return Outcome(pr.id, "failed", message=f"branch {pr.branch} not found")
-        # The gates ran on top of a specific base. If main moved since, the merged result was never tested.
         base = self.policy.base_branch
-        head = gitops.rev_parse(self.repo, base)
-        if gitops.git("merge-base", base, pr.branch, cwd=self.repo) != head:
-            return Outcome(pr.id, "failed", message=(
-                f"{base} moved since {pr.id} was checked; the combination is untested. Re-check it with:\n"
-                f"  uv run python -m tools.foreman run --pr {pr.id} --revise   (rebases + re-runs all gates)"))
+        # Preconditions first: a failure here must leave the branch exactly as it was (no docs commit yet).
+        if gitops.current_branch(self.repo) != base:
+            return Outcome(pr.id, "failed", message=f"main working copy must be on '{base}' to merge")
+        if not gitops.is_clean(self.repo):
+            return Outcome(pr.id, "failed", message="main working copy has uncommitted changes; commit or stash first")
         # The gates and the review ran on one commit. A commit added to the branch afterwards (by hand) was never
         # checked; approving it would merge untested code (F-08). PRs checked before F-08 have no checked_sha.
+        # foreman's own docs commit at the tip (left by an earlier approve that failed later) is not such a
+        # commit: write_docs drops and rewrites it.
         checked = self.state.get(pr.id).get("checked_sha")
         tip = gitops.rev_parse(self.repo, pr.branch)
+        if checked and tip != checked and self._is_docs_commit(self.repo, pr.branch):
+            if gitops.rev_parse(self.repo, f"{pr.branch}~1") == checked:
+                tip = checked
         if checked and tip != checked:
             return Outcome(pr.id, "failed", message=(
                 f"{pr.branch} changed after its checks ({checked[:8]} -> {tip[:8]}); the new commits were not "
                 f"tested or reviewed. Re-check it with:\n"
                 f"  uv run python -m tools.foreman run --pr {pr.id} --recheck   (gates + review, no implementer)"))
+        # The gates ran on top of a specific base. If main moved since, the merged result was never tested,
+        # unless main moved only in documentation: then the tested code is unchanged and a rebase is enough.
+        head = gitops.rev_parse(self.repo, base)
+        old_base = gitops.git("merge-base", base, pr.branch, cwd=self.repo)
+        docs_moved = None
+        if old_base != head:
+            docs_moved = self.docs_only_move(old_base, head)
+            if docs_moved is None:
+                return Outcome(pr.id, "failed", message=(
+                    f"{base} moved since {pr.id} was checked; the combination is untested. Re-check it with:\n"
+                    f"  uv run python -m tools.foreman run --pr {pr.id} --revise   (rebases + re-runs all gates)"))
         msg = self.work_message(pr)
         wt = self.worktree_path(pr)
         gitops.add_worktree(self.repo, wt, pr.branch, head)
+        if docs_moved is not None:
+            self.drop_docs_commit(wt)
+            try:
+                gitops.rebase(wt, head)
+            except gitops.GitError as e:
+                return Outcome(pr.id, "failed", message=(
+                    f"{base} moved only in docs ({', '.join(docs_moved[:5])}) but the rebase conflicts: {e}\n"
+                    f"  uv run python -m tools.foreman run --pr {pr.id} --revise"))
+            log.info("[%s] %s moved only in docs (%s): rebased without re-running the gates",
+                     pr.id, base, ", ".join(docs_moved[:5]))
+            self.state.update(pr.id, checked_sha=gitops.rev_parse(wt, "HEAD"), base=head)
         self.write_docs(pr, wt, approved=f"auto ({tier})" if auto else "human")
         if pr.id not in gitops.pr_ids_in(msg):
             msg += f"\n\n{gitops.trailer('PR')}: {pr.id}\n"
@@ -677,6 +775,8 @@ class Pipeline:
         try:
             sha = gitops.squash_merge(self.repo, pr.branch, self.policy.base_branch, msg)
         except gitops.GitError as e:
+            # leave the branch as it was checked: the docs commit is rewritten by the next approve anyway
+            self.drop_docs_commit(wt)
             return Outcome(pr.id, "failed", message=str(e))
         gitops.remove_worktree(self.repo, self.worktree_path(pr), pr.branch)
         self.state.update(pr.id, status="merged", merge_sha=sha)

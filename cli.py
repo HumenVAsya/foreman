@@ -13,7 +13,7 @@ from tools.foreman.backlog import Backlog, BacklogError, RoadmapPR
 from tools.foreman.config import load_policy
 from tools.foreman.pipeline import Pipeline
 from tools.foreman.risk import EMOJI, score
-from tools.foreman.state import AlreadyRunning, State, run_lock
+from tools.foreman.state import AlreadyRunning, State, keep_awake, lock_held, run_lock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -50,9 +50,12 @@ def cmd_status(p: Pipeline, args) -> int:
     except (drift.DriftConfigError, gitops.GitError) as e:
         print(f"(prod column unavailable: {e})")
         where = {}
+    running = lock_held(p.policy.work_dir)
     print(f"{'PR':<7} {'state':<18} {'prod':<22} {'static risk':<14} {'I/E':<5} title")
     for pr in p.backlog:
         st = p.state.get(pr.id).get("status", "")
+        if st == "in_progress" and not running:
+            st = "interrupted"  # F-09: the process that set it is gone
         if pr.id in merged:
             status = "merged"
         elif st:
@@ -431,6 +434,8 @@ COMMANDS = {
 
 # commands that change branches, worktrees or state.json: one at a time per repository
 LOCKED_COMMANDS = {"run", "approve", "reject", "sweep"}
+# long commands: the Mac is kept awake while they run (F-09)
+AWAKE_COMMANDS = {"run", "sweep"}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -445,7 +450,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         p = _setup()
         if args.cmd in LOCKED_COMMANDS:
-            with run_lock(p.policy.work_dir):
+            with run_lock(p.policy.work_dir), keep_awake(args.cmd in AWAKE_COMMANDS) as awake:
+                if awake:
+                    logging.getLogger("foreman").info("keeping the Mac awake while foreman runs (%s)", awake)
+                for pr_id in p.state.mark_interrupted():
+                    logging.getLogger("foreman").warning(
+                        "%s was interrupted in an earlier run (status: interrupted). "
+                        "Continue with `run --pr %s --revise` or start over with `reject %s`.", pr_id, pr_id, pr_id)
                 return COMMANDS[args.cmd](p, args)
         return COMMANDS[args.cmd](p, args)
     except (BacklogError, gitops.GitError, github.GitHubError, cycles.CycleError, AlreadyRunning) as e:

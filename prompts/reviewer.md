@@ -16,7 +16,7 @@ it is a red flag worth reporting as a concern.
 ## Automated checks (run by the orchestrator, not by the author)
 {checks}
 
-## Diff (base..PR){diff_note}
+{previous}## Diff (base..PR){diff_note}
 ===== BEGIN DIFF =====
 ```diff
 {diff}

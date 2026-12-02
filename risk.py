@@ -159,6 +159,10 @@ def score(
         overrides.append("reviewer reported a blocker")
     if diff is not None and diff.human:
         overrides.append(f"human-only paths touched ({', '.join(sorted(set(diff.human)))})")
+    if golden:
+        # F-09: a rewritten golden expectation changes the landing output; the owner checks it (a reviewer
+        # approval is not enough, and the implementer must not regenerate expectations to make tests pass)
+        overrides.append("golden/snapshot expectations rewritten")
     if test_findings:
         overrides.append("test suite possibly weakened")
     if secret_findings:

@@ -446,7 +446,9 @@ def review_chunks(diff: str, policy: Policy) -> tuple[list[str], str | None]:
         body = block.splitlines()
         added = sum(1 for l in body if l.startswith("+") and not l.startswith("+++"))
         removed = sum(1 for l in body if l.startswith("-") and not l.startswith("---"))
-        if s.summarize_paths and _match(path, s.summarize_paths):
+        # golden expectations are the reviewable output of the change: always inlined (F-09), even under a
+        # summarized fixtures folder
+        if s.summarize_paths and _match(path, s.summarize_paths) and not _match(path, policy.golden_paths):
             omitted.append(f"- {path} (+{added} -{removed})")
             continue
         files.append(f"- {path} (+{added} -{removed})")
@@ -499,7 +501,7 @@ def review_chunks(diff: str, policy: Policy) -> tuple[list[str], str | None]:
 
 def build_reviewer_prompt(
     pr: RoadmapPR, spec: str, diff: str, max_diff_chars: int, context: str = "", checks: str = "",
-    living_docs: str = "",
+    living_docs: str = "", previous: str = "",
 ) -> tuple[str, bool]:
     template = (PROMPTS_DIR / "reviewer.md").read_text(encoding="utf-8")
     truncated = len(diff) > max_diff_chars
@@ -511,7 +513,7 @@ def build_reviewer_prompt(
     prompt = template.format(
         pr_id=pr.id, title=pr.title, spec=spec, diff=shown, diff_note=note,
         context=context or "(none)", checks=checks or "(not provided)",
-        living_docs=living_docs or "(none configured)",
+        living_docs=living_docs or "(none configured)", previous=previous,
     )
     return prompt, truncated
 
@@ -526,6 +528,7 @@ def run_reviewer(
     context: str = "",
     checks: str = "",
     model: str | None = None,
+    previous: str = "",
 ) -> tuple[ReviewVerdict, dict[str, int] | None]:
     s = policy.reviewer
     if model:
@@ -533,7 +536,7 @@ def run_reviewer(
     from tools.foreman import docs_rules
 
     living = ", ".join(f"`{d}`" for d in docs_rules.living(policy))
-    prompt, truncated = build_reviewer_prompt(pr, spec, diff, s.max_diff_chars, context, checks, living)
+    prompt, truncated = build_reviewer_prompt(pr, spec, diff, s.max_diff_chars, context, checks, living, previous)
     cmd = _base_cmd(s, prompt, "plan", disable_slash=False)
     cmd += ["--json-schema", json.dumps(REVIEW_SCHEMA), "--print-timeout", f"{s.timeout}s"]
     if s.sandbox:
@@ -604,3 +607,59 @@ def run_spec_refresh(
         if result.status != "unavailable":
             break
     return result, (total or None)
+
+
+# ------------------------------------------------------------ revisions (F-09)
+NOT_FIXED = "NOT FIXED:"
+
+
+def previous_review_section(revision: int, concerns: list[str], note: str | None, files: list[str] | None) -> str:
+    """Reviewer prompt section for a revision: the owner's notes, the previous blocker/major concerns and the
+    files this revision changed. Empty for a first review."""
+    serious = [c for c in concerns or [] if c.startswith(("[blocker]", "[major]"))] if revision >= 1 else []
+    if not (serious or note):
+        return ""
+    title = (f"## Previous review and owner notes (this is revision {revision} of the PR)" if revision >= 1
+             else "## Owner notes for this PR")
+    lines = [title, ""]
+    if note:
+        lines += ["Owner notes for this revision. They are decisions of the owner and override the specification "
+                  "where the two conflict; do not report a conflict between them and the specification as a concern.",
+                  "===== BEGIN OWNER NOTES =====", note.strip(), "===== END OWNER NOTES =====", ""]
+    if serious:
+        lines += ["Blocker/major concerns of the previous review:"] + [f"- {c}" for c in serious] + [""]
+    if files:
+        lines += ["Files changed by this revision: " + ", ".join(f"`{f}`" for f in files), ""]
+    if revision < 1:
+        return "\n".join(lines) + "\n"
+    lines += [
+        "Rules for this review:",
+        f"1. For each previous concern decide whether this revision fixed it. If not, report it again with the same "
+        f"severity and start its problem text with \"{NOT_FIXED}\".",
+        "2. Report a NEW blocker or major only for code this revision changed (files above). A new problem in code "
+        "this revision did not touch is at most minor: it was there in the previous review too.",
+        "3. Do not repeat concerns that were fixed.",
+        "",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def limit_to_revision(verdict: ReviewVerdict, files: list[str]) -> ReviewVerdict:
+    """Enforce rule 2 of previous_review_section deterministically: a new major outside the files a revision
+    changed becomes minor. Blockers and 'NOT FIXED' concerns stay. Checklist-derived majors follow the others."""
+    if not verdict.available or not files:
+        return verdict
+    changed = set(files)
+    outside = " (outside the files this revision changed: not blocking, F-09)"
+    issues = []
+    for i in verdict.issues:
+        real = i.severity == "major" and not i.problem.startswith("checklist '")
+        if real and not i.problem.startswith(NOT_FIXED) and i.file and i.file not in changed:
+            issues.append(replace(i, severity="minor", problem=i.problem + outside))
+        else:
+            issues.append(i)
+    if not any(i.severity in ("blocker", "major") and not i.problem.startswith("checklist '") for i in issues):
+        issues = [replace(i, severity="minor", problem=i.problem + outside)
+                  if i.severity == "major" and i.problem.startswith("checklist '") else i for i in issues]
+    serious = any(i.severity in ("blocker", "major") for i in issues)
+    return replace(verdict, issues=issues, concerns=[i.text() for i in issues], approve=not serious)
