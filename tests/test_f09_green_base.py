@@ -8,7 +8,7 @@ from foreman import gates
 from foreman.config import Gate, load_policy
 from foreman.gates import GateResult
 from foreman.risk import ReviewVerdict
-from foreman.tests.test_f09_converging_revise import _agents, _first, _pipe, _repo
+from tests.test_f09_converging_revise import _agents, _first, _pipe, _repo
 
 
 def _res(name, failures=(), ok=None, type="pytest", timed_out=False):

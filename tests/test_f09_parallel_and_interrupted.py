@@ -11,7 +11,7 @@ from foreman import agents
 from foreman import state as state_mod
 from foreman.risk import Issue, ReviewVerdict
 from foreman.state import State, lock_held, run_lock
-from foreman.tests.test_f09_converging_revise import _pipe, _repo
+from tests.test_f09_converging_revise import _pipe, _repo
 
 
 def _big_change(wt):
@@ -96,7 +96,8 @@ def test_cli_marks_interrupted_runs_when_it_takes_the_lock(tmp_path, monkeypatch
     p = P()
     p.state = st
     p.policy = type("Pol", (), {"work_dir": tmp_path})()
-    monkeypatch.setattr(cli, "_setup", lambda: p)
+    monkeypatch.setattr(cli, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(cli, "_setup", lambda repo: p)
     monkeypatch.setattr(cli, "production_checkout", lambda root: None)
     monkeypatch.setitem(cli.COMMANDS, "sweep", lambda p, args: 0)
     monkeypatch.setenv("FOREMAN_NO_CAFFEINATE", "1")

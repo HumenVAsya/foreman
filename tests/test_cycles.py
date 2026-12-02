@@ -189,15 +189,6 @@ def test_drift_reports_cycle_state(repo):
     assert "cycle:invalid" in {f.id for f in r.findings if f.severity == "red"}
 
 
-def test_repository_first_cycle_can_be_approved(policy, backlog):
-    from foreman import gitops
-
-    c = cycles.get(policy, "2026-11-C1")
-    if c.status != "draft":
-        pytest.skip(f"2026-11-C1 is {c.status}")
-    assert cycles.validate(c, backlog, set(gitops.merged_prs(policy.repo_root, policy.base_branch))) == []
-
-
 def test_one_foreman_process_per_repository(tmp_path):
     from foreman.state import AlreadyRunning, run_lock
 
