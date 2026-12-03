@@ -181,7 +181,7 @@ class Pipeline:
         if r.status == "updated":
             (self.policy.reports_dir / f"{pr.id}-spec.md").write_text(r.effective(spec) + "\n", encoding="utf-8")
         icon = {"current": "✔", "updated": "✎", "obsolete": "⚠", "rejected": "✘", "unavailable": "–"}.get(r.status, "?")
-        log.info("[%s] 📐 spec %s %s%s", pr.id, icon, r.status,
+        (log.warning if r.status == "unavailable" else log.info)("[%s] 📐 spec %s %s%s", pr.id, icon, r.status,
                  "" if not r.changes else " — " + "; ".join(r.changes)[:300])
         for q in r.questions:
             log.info("[%s]    ? %s", pr.id, q[:240])
@@ -615,6 +615,19 @@ class Pipeline:
             log.info("[%s] 🏁 implementer done in %s · %d tool calls · status %s · tokens %s",
                      pr.id, fmt_duration(res.duration), stream.tool_calls, stream.status or ("timeout" if res.timed_out else res.returncode),
                      f"{u.get('total_tokens', 0):,}" if u else "n/a")
+            if stream.unavailable:
+                # agy refused before doing anything (unknown model, auth, quota): another attempt cannot help
+                if not revise:
+                    gitops.remove_worktree(self.repo, wt, pr.branch)
+                self.state.update(pr.id, status="failed", reason="agent unavailable", attempts=attempt)
+                why = stream.error or "agy returned ERROR without doing anything"
+                risk = RiskResult(0, RED, [f"implementer unavailable: {why}"])
+                report = self.write_report(pr, risk, None, None, attempt, [], tokens)
+                return Outcome(pr.id, "failed", risk,
+                               f"the implementer agent could not start (agy): {why}\n"
+                               f"Nothing was changed{'' if revise else ' and the branch was removed'}. Check agy "
+                               f"(`agy models`, `agy usage`, the model names in foreman.yaml), then run again.\n"
+                               f"report: {report}")
             if res.timed_out:
                 feedback = "The previous attempt timed out. Make a smaller, focused change."
                 regs = [gates.Regression("implementer", "timed out")]

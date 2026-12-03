@@ -33,6 +33,7 @@ class AgentStream:
         self.final_usage: dict[str, int] | None = None
         self.status: str | None = None
         self.response = ""
+        self.error = ""  # agy's own error (bad model, auth, quota): the agent never started working
         self._text: dict[int, str] = {}
 
     def _short(self, value: str) -> str:
@@ -57,6 +58,7 @@ class AgentStream:
         elif kind == "result":
             res = ev.get("result") or {}
             self.status = res.get("status")
+            self.error = str(res.get("error") or "")
             # agy's result.response concatenates every message of the run ("tests are running…" included);
             # the last message is the actual summary, so it wins when there is one.
             self.response = self.response or str(res.get("response") or "")
@@ -87,6 +89,12 @@ class AgentStream:
                     self.response = text
                     if self.verbose:
                         log.info("[%s]    💬 %s", self.pr_id, text.replace("\n", " ")[:220])
+
+    @property
+    def unavailable(self) -> bool:
+        """agy refused before doing anything (no tool call, no token): retrying cannot help."""
+        used = (self.final_usage or self.usage or {}).get("total_tokens", 0)
+        return self.status == "ERROR" and self.tool_calls == 0 and not used
 
     def tokens(self) -> dict[str, int] | None:
         return self.final_usage or (self.usage or None)

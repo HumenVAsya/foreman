@@ -273,6 +273,8 @@ def parse(output_json: dict | None) -> SpecRefresh:
     """Parse the agent's structured output (agy envelope already decoded)."""
     if not isinstance(output_json, dict):
         return SpecRefresh("unavailable", changes=["spec refresher produced no JSON"])
+    if output_json.get("status") == "ERROR" and output_json.get("error"):
+        return SpecRefresh("unavailable", changes=[f"agy error: {output_json['error']}"[:400]])
     data = output_json.get("structured_output")
     if data is None and isinstance(output_json.get("response"), str):
         text = output_json["response"]

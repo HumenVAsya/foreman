@@ -179,6 +179,8 @@ def build_critic_prompt(policy: Policy, pr: RoadmapPR, spec: str, static: list[S
 def parse_critic(output_json: dict | None) -> tuple[str, str, list[SpecIssue]]:
     if not isinstance(output_json, dict):
         return "unavailable", "the critic produced no JSON", []
+    if output_json.get("status") == "ERROR" and output_json.get("error"):
+        return "unavailable", f"agy error: {output_json['error']}"[:400], []
     data = output_json.get("structured_output")
     if data is None and isinstance(output_json.get("response"), str):
         text = output_json["response"]
