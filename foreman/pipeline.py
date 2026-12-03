@@ -200,7 +200,8 @@ class Pipeline:
                                     label=f"baseline {base_sha[:8]}")
         finally:
             gitops.remove_worktree(self.repo, path)
-        gates.save_baseline(self.policy, base_sha, results)
+        if not gates.not_run(results):  # a gate that could not run is not a baseline: never cache it
+            gates.save_baseline(self.policy, base_sha, results)
         return results
 
     def docs_violations(self, pr: RoadmapPR, wt: Path, base_sha: str) -> list[docs_rules.Violation]:
@@ -531,6 +532,18 @@ class Pipeline:
 
         # 1. baseline on the untouched base commit (cached)
         baseline = self.baseline(base_sha)
+        broken = gates.not_run(baseline)
+        if broken:
+            # the tool itself did not run on base (network, missing binary): once more, then stop with the reason,
+            # because comparing against it would report every existing violation as new
+            log.warning("[%s] gate(s) did not run on base: %s; once more …", pr.id, "; ".join(broken))
+            baseline = self.baseline(base_sha, fresh=True)
+            broken = gates.not_run(baseline)
+            if broken:
+                return Outcome(pr.id, "blocked", message=(
+                    "gate(s) could not run on the base commit, so there is nothing to compare with:\n  "
+                    + "\n  ".join(broken)
+                    + "\nCheck the network and the tools (uvx, uv, pytest), then run again."))
         red = gates.red_base(baseline, self.policy.base_allowed_failures)
         if red and not force:
             # one fresh run before blaming main: a flaky test fails once, a real failure fails again

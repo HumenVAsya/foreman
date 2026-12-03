@@ -160,12 +160,29 @@ def baseline_key(policy: Policy, sha: str) -> str:
     return f"{sha}-{hashlib.sha256(spec.encode()).hexdigest()[:8]}"
 
 
+def did_not_run(r: GateResult) -> bool:
+    """A lint/pytest gate that failed without a single parsed finding: the tool itself did not run (no network to
+    fetch it, missing binary, crash). Its result says nothing about the code, so it is never a baseline: comparing
+    against it would turn every existing violation into a "new" one."""
+    return r.type in ("lint", "pytest") and not r.ok and not r.timed_out and not r.failures
+
+
+def not_run(results: dict[str, GateResult]) -> list[str]:
+    return [f"{n}: {(' '.join(r.tail.split()))[-240:]}" for n, r in results.items() if did_not_run(r)]
+
+
 def load_baseline(policy: Policy, sha: str) -> dict[str, GateResult] | None:
     path = policy.baselines_dir / f"{baseline_key(policy, sha)}.json"
     if not path.exists():
         return None
     raw = json.loads(path.read_text(encoding="utf-8"))
-    return {k: GateResult(**v) for k, v in raw.items()}
+    results = {k: GateResult(**v) for k, v in raw.items()}
+    broken = not_run(results)
+    if broken:  # cached by an older foreman: ignore it and compute the baseline again
+        log.warning("cached baseline %s has gate(s) that did not run (%s): computing it again",
+                    path.name, "; ".join(b.split(":")[0] for b in broken))
+        return None
+    return results
 
 
 def save_baseline(policy: Policy, sha: str, results: dict[str, GateResult]) -> None:
@@ -203,10 +220,11 @@ def regressions(
             new = sorted(_norm(res, res.failures) - base_failures)
             if new:
                 out.append(Regression(name, f"{len(new)} {what}", "\n".join(new[:50])))
-            elif not res.ok and not res.failures and res.type != "lint":
-                # base had failing tests, but now pytest produced no results at all: it crashed
-                # (collection/import error). That hides every failure, so it is a regression.
-                out.append(Regression(name, "command failed (no test results)", res.tail))
+            elif not res.ok and not res.failures:
+                # base had failures, but now the tool produced no results at all: pytest crashed (collection/import
+                # error) or the linter did not run (network, missing binary). That hides every failure.
+                why = "did not run (no lint output)" if res.type == "lint" else "command failed (no test results)"
+                out.append(Regression(name, why, res.tail))
             continue
         if not res.ok and (base is None or base.ok):
             out.append(Regression(name, "command failed", res.tail))
