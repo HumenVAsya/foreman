@@ -12,7 +12,9 @@ Closes roadmap items: {closes}
 2. Preserve current behaviour unless the specification explicitly changes it. When the spec says
    "shadow mode" or "flag", the default value must keep today's behaviour.
 3. Add or update automated tests that prove the change (pytest, under `tests/`). New tests must not
-   require PostgreSQL, network access or external binaries; mock them.
+   require PostgreSQL, network access or external binaries; mock them. If the specification has an **Acceptance**
+   block that names tests (`path.py::test_name`), write exactly those tests, with exactly those names: the
+   orchestrator runs each one on the base commit without your change, and it must FAIL there.
 4. Never weaken, skip or delete existing tests to make things pass. The orchestrator detects removed tests,
    removed assertions, new skip/xfail markers and a lower collected-test count; any of these sends the PR to a human.
 5. Do NOT modify these paths (the PR will be rejected automatically):

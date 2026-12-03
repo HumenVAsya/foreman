@@ -11,7 +11,8 @@ A separate agent (foreman.yaml `spec_refresh:`; no tools, plan mode) receives:
 and answers `current` (use as is), `updated` (a rewritten spec) or `obsolete` (a human must look).
 
 Guard rails, enforced here and not trusted to the model:
-  - the heading and every **Verification** section must be unchanged, otherwise the refresh is discarded;
+  - the heading, every **Verification** and **Acceptance** section must be unchanged, otherwise the refresh is
+    discarded;
   - the refreshed spec is used for THIS run only (implementer + reviewer); the roadmap file is not edited.
     It is stored in the report, in state.json and summarized in the change note at merge time.
 """
@@ -257,6 +258,10 @@ def validate(original: str, refreshed: str) -> list[str]:
         problems.append("heading changed")
     if verification(refreshed) != verification(original):
         problems.append("Verification section changed (acceptance criteria are not the refresher's to change)")
+    from foreman import acceptance
+
+    if acceptance.blocks(refreshed) != acceptance.blocks(original):
+        problems.append("Acceptance section changed (acceptance criteria are not the refresher's to change)")
     if len(refreshed) > 2 * len(original) + 2000:
         problems.append(f"spec grew from {len(original)} to {len(refreshed)} chars (scope creep)")
     if re.search(r"#L\d+", refreshed) and not re.search(r"#L\d+", original):

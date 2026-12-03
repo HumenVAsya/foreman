@@ -14,6 +14,9 @@ Checks added after the move to a standalone tool:
   base commit; tests that pass there without the change cost risk points.
 - **F-11** [release watch](features/F-11-release-watch.md): `foreman drift` compares the release in production with
   the previous one using the project's own metrics.
+- **F-12** [spec check and acceptance criteria](features/F-12-spec-check-and-acceptance.md): specs name the tests
+  that prove each behaviour; `foreman spec check` (mechanical + critic agent) before any work; each criterion must be
+  proven by a named test that fails on base.
 
 Examples below come from the first project, `automation` (a landing-page pipeline); its frozen config is the test fixture in `tests/fixtures/automation/`.
 

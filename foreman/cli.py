@@ -117,6 +117,29 @@ def cmd_show(p: Pipeline, args) -> int:
     return 0
 
 
+def cmd_spec(p: Pipeline, args) -> int:
+    """F-12: is a spec ready to hand to an implementer? Exit 1 on errors."""
+    from foreman import acceptance, speccheck
+
+    pr = p.backlog.get(args.pr)
+    spec = p.spec(pr)
+    sc, _usage = speccheck.run(p.policy, pr, spec, critic=not args.no_critic and bool(
+        speccheck.config(p.policy).get("critic")))
+    print(f"{pr.id}: {pr.title}\n{sc.line()}")
+    if sc.summary:
+        print(f"critic: {sc.summary}")
+    for i in sc.issues:
+        print(f"  {i.text()}")
+        if i.quote:
+            print(f"      quote: “{i.quote[:200]}”")
+    for c in acceptance.parse(spec):
+        refs = ", ".join(f"{a}::{b}" for a, b in c.tests) or "no test named"
+        print(f"  AC{c.index}: {c.text[:100]}{'…' if len(c.text) > 100 else ''}  [{refs}]")
+    if not sc.issues:
+        print("  ✓ no issues")
+    return 1 if sc.errors else 0
+
+
 def cmd_run(p: Pipeline, args) -> int:
     queue = [p.backlog.get(pid) for pid in args.prs] if args.prs else None
     runs = 0
@@ -434,6 +457,10 @@ def build_parser() -> argparse.ArgumentParser:
     cy.add_argument("--remove", nargs="+", metavar="PR", help="amend: PRs to remove")
     cy.add_argument("--goal", help="amend: goal of the added PRs (G1, G2, …)")
     cy.add_argument("--reason", help="amend: why the plan changes (required)")
+    sp = sub.add_parser("spec", help="spec check (F-12): sections, acceptance criteria, critic")
+    sp.add_argument("action", choices=["check"])
+    sp.add_argument("pr")
+    sp.add_argument("--no-critic", action="store_true", help="mechanical checks only (no agent)")
     f = sub.add_parser("drift", help="read-only: differences between the desired and the actual state")
     f.add_argument("--json", action="store_true", help="machine-readable output (for agents)")
     f.add_argument("--all", action="store_true", help="also show accepted findings and details of info findings")
@@ -447,7 +474,7 @@ COMMANDS = {
     "status": cmd_status, "next": cmd_next, "show": cmd_show, "run": cmd_run,
     "approve": cmd_approve, "reject": cmd_reject, "sweep": cmd_sweep,
     "check-reviewer": cmd_check_reviewer, "stats": cmd_stats, "docs": cmd_docs, "drift": cmd_drift,
-    "cycle": cmd_cycle,
+    "cycle": cmd_cycle, "spec": cmd_spec,
 }
 
 
