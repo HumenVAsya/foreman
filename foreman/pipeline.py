@@ -8,7 +8,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from foreman import agents, docs_rules, docs_status, gates, github, gitops, integrity, proof, spec_refresh
+from foreman import (acceptance, agents, docs_rules, docs_status, gates, github, gitops, integrity, proof,
+                     spec_refresh, speccheck)
 from foreman.backlog import Backlog, RoadmapPR, extract_spec
 from foreman.config import Gate, Policy
 from foreman.diffstat import DiffReport, analyze, parse_numstat
@@ -59,6 +60,8 @@ class Pipeline:
         self.actual_model: str | None = None
         self.last_results: dict[str, gates.GateResult] = {}  # gate results of the last check() run
         self.last_proof: proof.Proof | None = None  # F-10: the changed tests on the base commit
+        self.last_spec_check: speccheck.SpecCheck | None = None  # F-12: the spec before any work
+        self.last_acceptance: list[acceptance.Coverage] = []    # F-12: criteria proven by tests failing on base
 
     # ------------------------------------------------------------- helpers
     def merged(self) -> dict[str, datetime]:
@@ -253,6 +256,9 @@ class Pipeline:
         if docs_rules.rules(self.policy):
             lines.append("- documentation rules (" + ", ".join(r.name for r in docs_rules.rules(self.policy))
                          + "): satisfied")
+        if self.last_acceptance:
+            lines.append(f"- {acceptance.summary(self.last_acceptance)} (run by the orchestrator):")
+            lines += [f"  - criterion {c.index}: {c.status} — {c.detail}" for c in self.last_acceptance]
         if self.last_proof is not None and self.last_proof.status != proof.SKIPPED:
             lines.append(f"- {self.last_proof.line()} (run by the orchestrator: the PR's test files on the base commit)")
         if findings:
@@ -412,6 +418,20 @@ class Pipeline:
                 lines.append(f"- refreshed spec: `{self.policy.reports_dir / (pr.id + '-spec.md')}`")
         if pr.verify:
             lines += ["", "## PR-specific verification", *[f"- `{c}`" for c in pr.verify]]
+        sc = self.last_spec_check
+        if sc is not None:
+            lines += ["", f"## Spec check: {sc.count('error')} error(s), {sc.count('warn')} warning(s) "
+                          f"· critic: {sc.critic}"]
+            if sc.summary:
+                lines.append(sc.summary)
+            lines += [f"- {i.text()}" + (f" (quote: “{i.quote[:160]}”)" if i.quote else "")
+                      for i in sc.issues] or ["- no issues"]
+        if self.last_acceptance:
+            lines += ["", f"## Acceptance: {acceptance.summary(self.last_acceptance)}"]
+            icon = {acceptance.PROVEN: "✔", acceptance.NOT_PROVEN: "✘", acceptance.MISSING: "✘",
+                    acceptance.UNTESTED: "?"}
+            lines += [f"- {icon[c.status]} {c.index}. {c.text[:200]} — **{c.status}**: {c.detail}"
+                      for c in self.last_acceptance]
         pf = self.last_proof
         if pf is not None:
             lines += ["", f"## Tests vs base: {pf.status}", f"- {pf.line()}"]
@@ -490,6 +510,24 @@ class Pipeline:
         wt = self.worktree_path(pr)
         logs = self.policy.reports_dir / f"{pr.id}-logs"
         tokens = Tokens()
+
+        # 0. F-12: is the spec good enough to hand over? (fresh runs only: a revision keeps its spec)
+        if speccheck.enabled(self.policy) and not revise:
+            sc, usage = speccheck.run(self.policy, pr, spec, self.repo, logs / "spec-check.log")
+            tokens.add("spec-check", usage)
+            self.last_spec_check = sc
+            self.state.update(pr.id, spec_check=sc.as_dict())
+            (log.warning if sc.errors else log.info)("[%s] %s", pr.id, sc.line())
+            for i in sc.issues:
+                if i.severity != speccheck.INFO:
+                    log.info("[%s]    %s", pr.id, i.text())
+            if speccheck.blocking(self.policy, sc) and not force:
+                risk = RiskResult(0, RED, ["spec check: " + i.problem for i in sc.errors])
+                report = self.write_report(pr, risk, None, None, 0, [], tokens)
+                return Outcome(pr.id, "blocked", risk,
+                               "the spec is not ready (spec_check.mode=block):\n  "
+                               + "\n  ".join(i.text() for i in sc.errors)
+                               + f"\nreport: {report}\nfix the spec, or run again with --force")
 
         # 1. baseline on the untouched base commit (cached)
         baseline = self.baseline(base_sha)
@@ -624,6 +662,11 @@ class Pipeline:
         self.last_proof = proof.run(self.policy, self.repo, wt, base_sha, pr, logs)
         (log.warning if self.last_proof.status == proof.PROVES_NOTHING else log.info)(
             "[%s] %s", pr.id, self.last_proof.line())
+        criteria = acceptance.parse(spec)
+        self.last_acceptance = acceptance.coverage(criteria, wt, self.last_proof) if criteria else []
+        unproven = sum(1 for c in self.last_acceptance if c.status != acceptance.PROVEN)
+        if self.last_acceptance:
+            (log.warning if unproven else log.info)("[%s] %s", pr.id, acceptance.summary(self.last_acceptance))
 
         # 5. independent review (+ second opinion on risky PRs)
         # second-opinion triggers ("static_red") see the score before review, golden/size/sensitive included
@@ -634,7 +677,8 @@ class Pipeline:
         # 6. final score; amend commit with the final risk trailer
         risk = score(pr, self.policy, diff, review, attempts=attempt, test_findings=findings,
                      secret_findings=secrets,
-                     tests_prove_nothing=self.last_proof.status == proof.PROVES_NOTHING)
+                     tests_prove_nothing=self.last_proof.status == proof.PROVES_NOTHING,
+                     acceptance_unproven=unproven, acceptance_total=len(self.last_acceptance))
         gitops.git("commit", "--amend", "-q", "-m", self.commit_message(pr, risk, review.summary), cwd=wt)
         # approve merges exactly this commit: anything committed on the branch later was not checked (F-08)
         self.state.update(pr.id, checked_sha=gitops.rev_parse(wt, "HEAD"))
@@ -643,7 +687,8 @@ class Pipeline:
                           review_concerns=review.concerns, tokens=tokens.by_role, base=base_sha,
                           review_summary=review.summary, implementer_summary=implementer_summary[:4000],
                           reviewer_approved=bool(review.available and review.approve),
-                          test_findings=findings, secret_findings=secrets, proof=self.last_proof.as_dict())
+                          test_findings=findings, secret_findings=secrets, proof=self.last_proof.as_dict(),
+                          acceptance=acceptance.as_dicts(self.last_acceptance))
 
         # 7. hand-off
         return self._publish(pr, risk, review, report, push, auto_approve=auto_approve,

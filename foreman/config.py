@@ -73,6 +73,8 @@ class Policy:
     context_file: Path | None = None
     # F-10: run the PR's changed tests on the base commit (proof.py); empty = off
     prove: dict[str, Any] = field(default_factory=dict)
+    # F-12: check the spec before any work (speccheck.py); empty = off
+    spec_check: dict[str, Any] = field(default_factory=dict)
 
     @property
     def project_context(self) -> str:
@@ -136,6 +138,7 @@ def load_policy(repo_root: Path, path: Path | None = None) -> Policy:
         base_allowed_failures=tuple((raw.get("baseline") or {}).get("allowed_failures") or ()),
         context_file=repo_root / raw["context_file"] if raw.get("context_file") else None,
         prove=raw.get("prove") or {},
+        spec_check=raw.get("spec_check") or {},
         spec_refresh=_agent(raw["spec_refresh"]) if (raw.get("spec_refresh") or {}).get("enabled", True)
         and raw.get("spec_refresh") else None,
     )

@@ -100,6 +100,8 @@ def score(
     test_findings: list[str] | None = None,
     secret_findings: list[str] | None = None,
     tests_prove_nothing: bool = False,
+    acceptance_unproven: int = 0,
+    acceptance_total: int = 0,
 ) -> RiskResult:
     pts, reasons = static_score(pr, policy)
     dyn = policy.risk.get("dynamic", {})
@@ -144,6 +146,12 @@ def score(
         p = int(dyn.get("tests_pass_on_base", 2))
         pts += p
         reasons.append(f"+{p} changed tests pass on base without the change (they do not prove it)")
+    if acceptance_unproven:
+        # F-12: a criterion of the spec is not proven by a named test that fails on base
+        p = int(dyn.get("acceptance_unproven", 2))
+        pts += p
+        reasons.append(f"+{p} acceptance: {acceptance_unproven} of {acceptance_total} criteria not proven "
+                       "by a named test that fails on base")
     if attempts >= 2:
         p = int(dyn.get("retries", 1))
         pts += p

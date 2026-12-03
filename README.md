@@ -25,6 +25,7 @@ foreman status          # all PRs: merged / ready / blocked
 foreman run --next      # deliver the next ready PR
 foreman approve PR-05   # merge a PR that waits for you
 foreman drift           # desired vs actual state
+foreman spec check PR-05   # is the spec ready? sections, acceptance criteria, critic
 ```
 
 foreman finds the project from `--repo PATH`, then `$FOREMAN_REPO`, then the nearest `foreman.yaml` upwards from the
@@ -40,6 +41,7 @@ What lives where:
 | what a correct result means in the project (reviewer context) | `context_file` in `foreman.yaml` |
 | in-flight state, worktrees, reports | `work_dir` (default `.foreman/` in the project, git-ignored) |
 | optional: run changed tests on base (F-10) | `prove:` in `foreman.yaml` |
+| optional: check specs before work, acceptance criteria (F-12) | `spec_check:` in `foreman.yaml` |
 | optional: metrics per release for `drift` (F-11) | `drift.watch:` in `foreman.yaml` + a metrics command in the project |
 
 The engine is outside the project, so a project's agents cannot change it.
