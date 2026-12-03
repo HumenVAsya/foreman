@@ -289,3 +289,32 @@ def test_the_implementer_is_told_to_write_the_named_tests():
     prompt = agents.build_implementer_prompt(_pr(), GOOD, load_policy(
         Path(__file__).parent / "fixtures" / "automation"))
     assert "write exactly those tests" in prompt and "must FAIL there" in prompt
+
+
+def test_a_module_that_cannot_be_imported_on_base_proves_all_its_named_tests(tmp_path):
+    """pytest reports an import error as one case named after the module, not per test (PR-44, 2026-12-03)."""
+    repo = _project(tmp_path)
+    base = _branch(repo, {
+        "calc.py": "def add(a, b):\n    return a - b\n\n\ndef mul(a, b):\n    return a * b\n",
+        "tests/test_ops.py": ("from calc import mul\n\n"
+                              "def test_mul_two():\n    assert mul(2, 3) == 6\n\n"
+                              "def test_mul_zero():\n    assert mul(0, 3) == 0\n"),
+    })
+    policy = load_policy(repo)
+    policy.worktrees_dir.mkdir(parents=True, exist_ok=True)
+    pf = proof.run(policy, repo, repo, base, _pr())
+    assert pf.status == "proves"
+    spec = ("**Acceptance**\n- two → `tests/test_ops.py::test_mul_two`\n"
+            "- zero → `tests/test_ops.py::test_mul_zero`\n- missing → `tests/test_ops.py::test_mul_neg`\n")
+    cov = acceptance.coverage(acceptance.parse(spec), repo, pf)
+    assert [c.status for c in cov] == ["proven", "proven", "missing"]
+
+
+def test_module_level_failure_id_is_recognised():
+    class P:
+        status, failing, modules = "proves", ["test_ops"], ["tests/test_ops.py"]
+    tmp = Path(__file__).parent
+    cs = [acceptance.Criterion(1, "x", [("tests/test_f12_spec_check.py", "test_parse_criteria_with_continuation_lines_and_refs")])]
+    P.modules = ["tests/test_f12_spec_check.py"]
+    P.failing = ["test_f12_spec_check"]
+    assert acceptance.coverage(cs, tmp.parent, P)[0].status == "proven"

@@ -85,6 +85,9 @@ def coverage(criteria: list[Criterion], wt: Path, proof) -> list[Coverage]:
     failing = list(getattr(proof, "failing", []) or [])
     ran = set(getattr(proof, "modules", []) or [])
     import_error = getattr(proof, "status", "") == "proves" and not failing  # the modules could not run on base
+    # a module that cannot even be imported on base is reported by pytest as ONE failing case named after the
+    # module ("test_x", no "::"): every test in it depends on the change (2026-12-03, PR-44: 0 of 10 "proven")
+    module_failed = {_module(f) for f in failing if "::" not in f or _last(f) == _module(f)}
     out: list[Coverage] = []
     for c in criteria:
         if not c.tests:
@@ -102,7 +105,8 @@ def coverage(criteria: list[Criterion], wt: Path, proof) -> list[Coverage]:
                 status = status if status == MISSING else NOT_PROVEN
                 continue
             stem = Path(path).stem
-            if import_error or any(_module(f) == stem and _last(f) == _last(name) for f in failing):
+            if import_error or stem in module_failed or any(
+                    _module(f) == stem and _last(f) == _last(name) for f in failing):
                 continue
             problems.append(f"`{path}::{name}` passes on base without the change")
             status = status if status == MISSING else NOT_PROVEN
